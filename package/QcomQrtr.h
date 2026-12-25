@@ -11,10 +11,10 @@ extern "C" {
 #endif
 
 #define QCOM_QRTR_HEADER 32u
-#define QCOM_QRTR_TX_PACKET_BYTES 512u
+#define QCOM_QRTR_TX_PACKET_BYTES 1200u
 #define QCOM_QRTR_PORT_CTRL 0xfffffffeu
 #define QCOM_QRTR_NODE_BROADCAST 0xffffffffu
-#define QCOM_QRTR_MAX_LOCAL 6u
+#define QCOM_QRTR_MAX_LOCAL 16u
 #define QCOM_QRTR_MAX_REMOTE 128u
 
 enum {
@@ -44,9 +44,13 @@ struct QcomQrtr {
     uint32_t remote_count;
     QcomQrtrServiceEvent service_hook;
     void *service_hook_context;
+    QcomQrtrReceive data_hook;
+    void *data_hook_context;
     /* counters for the log */
     uint32_t rx_packets, rx_data, rx_bad, rx_unrouted, tx_packets, tx_refused, resumes_sent;
     uint32_t remote_added, remote_removed, remote_overflow, client_mask;
+    uint32_t missed_lookups[8];
+    uint32_t missed_lookup_count;
 };
 
 void qcom_qrtr_init(QcomQrtr *q, uint32_t local_node, QcomQrtrSend send, void *send_context);
@@ -65,6 +69,8 @@ int qcom_qrtr_send_data(QcomQrtr *q, uint32_t from_port, uint32_t node, uint32_t
 int qcom_qrtr_find_remote(const QcomQrtr *q, uint32_t service);
 /* Registers an optional remote-service add/remove notification callback. */
 void qcom_qrtr_set_service_hook(QcomQrtr *q, QcomQrtrServiceEvent hook, void *context);
+/* Optional fallback hook for DATA packets targeting ports not in local[] (e.g. dynamic TFTP session ports). */
+void qcom_qrtr_set_data_hook(QcomQrtr *q, QcomQrtrReceive hook, void *context);
 
 /* ---- QMI messages carried in data packets: a 7-byte header (type, transaction, message id, length) and TLVs ---- */
 #define QCOM_QMI_HEADER 7u

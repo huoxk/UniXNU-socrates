@@ -51,6 +51,7 @@ int socrates_mpss_dsm_request(void *buffer, size_t bytes, uint64_t phys, int rec
 /* RMTFS uses the same SCM ABI and retains HLOS access while the modem runs.
  * 'base' is the physical address of the owner's contiguous RMTFS allocation. */
 int socrates_mpss_rmtfs_request(void *buffer, size_t bytes, uint64_t phys, uint64_t base, int reclaim);
+int socrates_mpss_share_request(void *buffer, size_t bytes, uint64_t phys, uint64_t base, uint64_t size, int reclaim);
 
 /* Validate the exact reserved span reported by the loader. */
 int socrates_mpss_dsm_valid(const void *record, size_t bytes);

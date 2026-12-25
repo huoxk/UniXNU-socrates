@@ -172,7 +172,23 @@ static void single_sim_trial(void)
     }
     setup(); for (unsigned j=0;j<6;++j) sample(j,0,Single);
     assert(!online_tx && bind_tx==1 && a->bind.state==MpssTimeout);
-    puts("PASS rejection, duplicate result, timeout, stale ACK, busy, no blind retries");
+
+    /* radio_only (mode 4): retry QMI error 52 up to 3 attempts total and accept dual SIM */
+    setup();
+    a->radio_only=1;
+    const uint8_t err52[]={2,4,0,1,0,52,0};
+    sample(0,3,Dual); sample(1,3,Dual);
+    assert(online_tx==1 && a->online_tries==1);
+    respond(2,0x2e,a->online.transaction,94,err52,sizeof err52);
+    sample(2,3,Dual); sample(3,3,Dual);
+    assert(online_tx==2 && a->online_tries==2);
+    respond(2,0x2e,a->online.transaction,94,err52,sizeof err52);
+    sample(4,3,Dual); sample(5,3,Dual);
+    assert(online_tx==3 && a->online_tries==3);
+    respond(2,0x2e,a->online.transaction,94,err52,sizeof err52);
+    sample(6,3,Dual); sample(7,3,Dual);
+    assert(online_tx==3 && a->online_tries==3);
+    puts("PASS rejection, duplicate result, timeout, stale ACK, busy, mode-4 error-52 bounded retry & dual-SIM");
 }
 
 int main(void)

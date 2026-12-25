@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // All callbacks run on the existing ADSP owner, which serializes MPSS access
 // with the ADSP firmware reader and the shared hardware mutex and IPCC.
+#include "QcomTftpQrtr.h"
 extern "C" {
+int sheng_modem_fat_read(const char *req_path, uint8_t **out_buf, uint32_t *out_len);
+void sheng_modem_fat_free(uint8_t *buf);
 volatile int32_t socrates_mpss_owner_status[5];
 // Last startup step, PAS, SCM x0/x1, GLINK RX/TX, HELLO, remote count,
 // service mask, malformed/unrouted QRTR packets, inbound IPA SMP2P.
@@ -16,7 +19,10 @@ volatile int32_t socrates_mpss_dsm_status;
 /* IPA firmware phase/error, GSI status before and after, inbound IPA SMP2P,
  * followed by DMA table preparation, mapped pages, GSI plan, DDR and NoC votes. */
 volatile int32_t socrates_mpss_ipa_stats[23];
-volatile uint32_t socrates_mpss_ipa_qmi[11];
+volatile uint32_t socrates_mpss_ipa_qmi[14];
+volatile uint64_t socrates_mpss_smmu_fault[3];
+volatile uint32_t socrates_mpss_host_svc[11];
+volatile char socrates_mpss_tftp_log[208];
 int socrates_ipa_shared_noc_vote(bool enabled) __attribute__((weak_import));
 /* Snapshot files loaded, service added, requests, errors, replies refused. */
 volatile uint32_t socrates_mpss_rmtfs_stats[5];
@@ -130,8 +136,16 @@ void reportMpss() {
         v[8] = a.error;
         v[9] = a.other;
         v[10] = static_cast<uint32_t>(gMpssStatsRc);
+        v[11] = a.filter_sent;
+        v[12] = a.filter_acked;
+        v[13] = a.filter_error;
     }
+    socrates_mpss_host_svc[6] = q.resumes_sent;
+    socrates_mpss_host_svc[7] = q.missed_lookup_count ? q.missed_lookups[q.missed_lookup_count - 1] : 0;
     socrates_mpss_ipa_stats[12] = static_cast<int32_t>(__atomic_load_n(&gIpaFaultStatus, __ATOMIC_RELAXED));
+    socrates_mpss_smmu_fault[0] = __atomic_load_n(&gIpaFaultFar, __ATOMIC_RELAXED);
+    socrates_mpss_smmu_fault[1] = __atomic_load_n(&gIpaFaultSyn, __ATOMIC_RELAXED);
+    socrates_mpss_smmu_fault[2] = gIpaSmmu.va ? (((uint64_t)rd(gIpaSmmu, 0x54) << 32) | rd(gIpaSmmu, 0x48)) : 0;
 #endif
 }
 
@@ -312,16 +326,256 @@ void mpssRmtfsReceive(void *context, QcomQrtr *router, uint32_t port, uint32_t n
     }
 }
 
+QcomTftpServer gMpssTftp;
+struct MpssTftpRamFile {
+    char path[128];
+    uint8_t *data;
+    uint32_t len;
+    uint32_t cap;
+};
+MpssTftpRamFile gMpssTftpRam[8];
+uint32_t gMpssTftpLogPos;
+
+void mpssTftpNote(const char *tag, const char *path) {
+    if (!tag || !path) return;
+    char entry[96];
+    const int n = snprintf(entry, sizeof entry, "%s:%s ", tag, path);
+    if (n <= 0) return;
+    uint32_t pos = gMpssTftpLogPos;
+    if (pos + (uint32_t)n >= sizeof socrates_mpss_tftp_log) return;
+    for (int i = 0; i < n; ++i) socrates_mpss_tftp_log[pos + (uint32_t)i] = entry[i];
+    pos += (uint32_t)n;
+    socrates_mpss_tftp_log[pos] = 0;
+    gMpssTftpLogPos = pos;
+}
+
+int mpssTftpWrite(void *, const char *req_path, const uint8_t *buf, uint32_t len) {
+    if (!req_path) return -1;
+    int slot = -1;
+    for (int i = 0; i < 8; ++i) {
+        if (gMpssTftpRam[i].path[0] && !strcmp(gMpssTftpRam[i].path, req_path)) { slot = i; break; }
+        if (slot < 0 && !gMpssTftpRam[i].path[0]) slot = i;
+    }
+    if (slot < 0) return -1;
+    auto &f = gMpssTftpRam[slot];
+    if (!f.path[0]) {
+        strlcpy(f.path, req_path, sizeof f.path);
+        f.cap = 32768u;
+        f.data = static_cast<uint8_t *>(IOMallocData(f.cap));
+        if (!f.data) { f.path[0] = 0; f.cap = 0; return -1; }
+        f.len = 0;
+    }
+    if (!buf) {
+        f.len = 0;
+        return 0;
+    }
+    if (f.len + len <= f.cap) {
+        memcpy(f.data + f.len, buf, len);
+        f.len += len;
+    }
+    return 0;
+}
+
+int mpssTftpRead(void *, const char *req_path, uint8_t **out_buf, uint32_t *out_len) {
+    if (req_path && out_buf && out_len) {
+        for (int i = 0; i < 8; ++i) {
+            auto &f = gMpssTftpRam[i];
+            if (f.path[0] && !strcmp(f.path, req_path) && f.data) {
+                const uint32_t alloc_sz = 4u + (f.len ? f.len : 1u);
+                auto *raw = static_cast<uint8_t *>(IOMallocData(alloc_sz));
+                if (!raw) return -1;
+                *(uint32_t *)raw = alloc_sz;
+                if (f.len) memcpy(raw + 4, f.data, f.len);
+                *out_buf = raw + 4;
+                *out_len = f.len;
+                return 0;
+            }
+        }
+    }
+    return sheng_modem_fat_read(req_path, out_buf, out_len);
+}
+
+void mpssTftpFree(void *, uint8_t *buf) {
+    sheng_modem_fat_free(buf);
+}
+
+void mpssTftpLog(void *, const char *op, const char *path, uint32_t, uint32_t) {
+    if (!op || !path) return;
+    if (op[0] == 'R' && op[4] == 'M') mpssTftpNote("M", path);
+    else if (op[0] == 'W') mpssTftpNote("W", path);
+}
+
+void mpssTftpRx(void *, QcomQrtr *, uint32_t port, uint32_t node, uint32_t from_port,
+                const uint8_t *data, uint32_t length) {
+    if ((port >= QCOM_TFTP_LISTEN_PORT0 && port < QCOM_TFTP_PORT_MIN) ||
+        (port >= QCOM_TFTP_PORT_MIN && port <= QCOM_TFTP_PORT_MAX)) {
+        qcom_tftp_on_packet(&gMpssTftp, port, node, from_port, data, length);
+        socrates_mpss_host_svc[2] = gMpssTftp.rrq_count;
+        socrates_mpss_host_svc[3] = gMpssTftp.wrq_count;
+        socrates_mpss_host_svc[4] = gMpssTftp.served_count;
+        socrates_mpss_host_svc[5] = gMpssTftp.enoent_count;
+    }
+}
+
+void mpssServlocReceive(void *, QcomQrtr *router, uint32_t port, uint32_t node,
+                        uint32_t from, const uint8_t *data, uint32_t length) {
+    static const char *const modemServices[] = {"gps/gps_service", nullptr};
+    static const char *const audioServices[] = {"avtimer/avtimer", nullptr};
+    static const QcomPdDomain domains[] = {
+        {"msm/modem/root_pd", 180u, modemServices},
+        {"msm/adsp/audio_pd", 74u, audioServices},
+    };
+    uint8_t out[512];
+    const uint32_t n = qcom_servloc_answer(domains, 2, data, length, out, sizeof out);
+    socrates_mpss_host_svc[0] = socrates_mpss_host_svc[0] + 1;
+    if (n && !qcom_qrtr_send_data(router, port, node, from, out, n))
+        socrates_mpss_host_svc[1] = socrates_mpss_host_svc[1] + 1;
+}
+
+struct MpssDhmsClient {
+    uint32_t id, dtSize, size;
+    uint64_t pa;
+    IOBufferMemoryDescriptor *buf;
+};
+MpssDhmsClient gMpssDhms[4] = {
+    {0, 0, 0, 0, nullptr},
+    {2, 0, 0, 0, nullptr},
+    {1, 0x500000u, 0, 0, nullptr},
+    {5, 0x1000000u, 0, 0, nullptr},
+};
+
+bool mpssDhmsGrab(MpssDhmsClient &c, uint32_t bytes) {
+    const uint64_t size = ((uint64_t)bytes + 0x3fffu) & ~uint64_t(0x3fffu);
+    if (!size || size > 0x1000000u) return false;
+    auto *mem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+        kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) | kIOMemoryHostPhysicallyContiguous,
+        size, 0x00000000ffffc000ull);
+    if (!mem) return false;
+    if (mem->prepare() != kIOReturnSuccess) { mem->release(); return false; }
+    const uint64_t pa = mem->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
+    if (!pa || (pa & 0x3fffu)) { mem->complete(); mem->release(); return false; }
+    bzero(mem->getBytesNoCopy(), size);
+    cleanToPoc(mem->getBytesNoCopy(), size);
+
+    constexpr uint32_t kMemProtect = 0x0c, kAssign = 0x16;
+    const uint32_t kArgInfo = qcom_scm_args(7, QCOM_SCM_RO, QCOM_SCM_VAL, QCOM_SCM_RO) | (QCOM_SCM_RO << 12);
+    auto *req = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+        kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) | kIOMemoryHostPhysicallyContiguous,
+        SocratesMpssScmBytes, 0xfffffffffffff000ull);
+    if (!req || req->prepare() != kIOReturnSuccess) {
+        if (req) req->release();
+        mem->complete(); mem->release(); return false;
+    }
+    const uint64_t rpa = req->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
+    bool ok = false;
+    if (!socrates_mpss_share_request(req->getBytesNoCopy(), SocratesMpssScmBytes, rpa, pa, size, 0)) {
+        cleanToPoc(req->getBytesNoCopy(), SocratesMpssScmBytes);
+        const auto res = scmCall(qcom_scm_fn(kMemProtect, kAssign), kArgInfo, rpa, 16, rpa + 64, rpa + 192);
+        ok = scmOk(res);
+    }
+    req->complete(); req->release();
+    if (!ok) { mem->complete(); mem->release(); return false; }
+    c.buf = mem; c.pa = pa; c.size = static_cast<uint32_t>(size);
+    return true;
+}
+
+void mpssDhmsReceive(void *, QcomQrtr *router, uint32_t port, uint32_t node,
+                     uint32_t from, const uint8_t *data, uint32_t length) {
+    QcomQmiMessage m;
+    if (qcom_qmi_parse(data, length, &m) || m.type != QCOM_QMI_REQUEST) return;
+    socrates_mpss_host_svc[8] = socrates_mpss_host_svc[8] + 1;
+    uint8_t out[64] = {0};
+    out[0] = QCOM_QMI_RESPONSE;
+    out[1] = static_cast<uint8_t>(m.transaction); out[2] = static_cast<uint8_t>(m.transaction >> 8);
+    out[3] = static_cast<uint8_t>(m.message); out[4] = static_cast<uint8_t>(m.message >> 8);
+    uint32_t at = 7;
+    auto putTlv = [&](uint8_t t, const void *v, uint16_t n) {
+        out[at++] = t; out[at++] = static_cast<uint8_t>(n); out[at++] = static_cast<uint8_t>(n >> 8);
+        if (n) memcpy(out + at, v, n);
+        at += n;
+    };
+    auto tlvU32 = [&](uint8_t t, uint32_t dflt) -> uint32_t {
+        uint32_t sz = 0; const uint8_t *p = qcom_qmi_tlv(&m, t, &sz);
+        if (!p || sz < 4) return dflt;
+        return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+               (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+    };
+    auto findC = [&](uint32_t id) -> MpssDhmsClient * {
+        for (auto &c : gMpssDhms) if (c.id == id) return &c;
+        return nullptr;
+    };
+    if (m.message == 0x22u) {
+        const uint32_t bytes = tlvU32(1, 0), cid = tlvU32(2, ~0u), seq = tlvU32(4, 0);
+        MpssDhmsClient *c = findC(cid);
+        if (c && !c->pa && bytes) (void)mpssDhmsGrab(*c, bytes);
+        const bool ok = c && c->pa;
+        const uint8_t res[4] = {ok ? uint8_t(0) : uint8_t(1), 0, ok ? uint8_t(0) : uint8_t(2), 0};
+        putTlv(2, res, 4);
+        putTlv(0x10, &seq, 4);
+        if (ok) {
+            socrates_mpss_host_svc[9] = socrates_mpss_host_svc[9] + 1;
+            uint8_t v[13] = {1};
+            memcpy(v + 1, &c->pa, 8);
+            memcpy(v + 9, &c->size, 4);
+            putTlv(0x11, v, 13);
+        }
+    } else if (m.message == 0x23u) {
+        const uint8_t res[4] = {0, 0, 0, 0};
+        putTlv(2, res, 4);
+    } else if (m.message == 0x24u) {
+        MpssDhmsClient *c = findC(tlvU32(1, ~0u));
+        const uint8_t res[4] = {c ? uint8_t(0) : uint8_t(1), 0, c ? uint8_t(0) : uint8_t(3), 0};
+        putTlv(2, res, 4);
+        if (c) {
+            const uint32_t sz = c->size ? c->size : c->dtSize;
+            putTlv(0x10, &sz, 4);
+        }
+    } else {
+        const uint8_t res[4] = {1, 0, 0x5e, 0};
+        putTlv(2, res, 4);
+    }
+    const uint16_t plen = static_cast<uint16_t>(at - 7);
+    out[5] = static_cast<uint8_t>(plen); out[6] = static_cast<uint8_t>(plen >> 8);
+    (void)qcom_qrtr_send_data(router, port, node, from, out, at);
+}
+
+void mpssSsreqReceive(void *, QcomQrtr *router, uint32_t port, uint32_t node,
+                      uint32_t from, const uint8_t *data, uint32_t length) {
+    QcomQmiMessage m;
+    if (qcom_qmi_parse(data, length, &m) || m.type != QCOM_QMI_REQUEST) return;
+    socrates_mpss_host_svc[10] = socrates_mpss_host_svc[10] + 1;
+    uint8_t out[14] = {QCOM_QMI_RESPONSE, static_cast<uint8_t>(m.transaction),
+                       static_cast<uint8_t>(m.transaction >> 8), static_cast<uint8_t>(m.message),
+                       static_cast<uint8_t>(m.message >> 8), 7, 0, 2, 4, 0, 0, 0, 0, 0};
+    (void)qcom_qrtr_send_data(router, port, node, from, out, sizeof out);
+}
+
 int mpssConfigureLink(void *, SocratesMpssLink *link) {
+    constexpr uint32_t kServlocPort = 0x4001;
     constexpr uint32_t kRmtfsPort = 0x4002;
+    constexpr uint32_t kDhmsPort = 0x4008;
+    constexpr uint32_t kSsreqPort = 0x4009;
+    (void)qcom_qrtr_add_service(&link->qrtr, QCOM_SERVLOC_SERVICE, QCOM_SERVLOC_INSTANCE,
+                                kServlocPort, mpssServlocReceive, link);
+    (void)qcom_qrtr_add_service(&link->qrtr, 0x34u, 0x101u, kDhmsPort, mpssDhmsReceive, link);
+    (void)qcom_qrtr_add_service(&link->qrtr, 0x35u, 0x1001u, kSsreqPort, mpssSsreqReceive, link);
     const int rc = qcom_qrtr_add_service(&link->qrtr, SocratesRmtfsService, 1, kRmtfsPort,
                                         mpssRmtfsReceive, link);
     if (!rc) socrates_mpss_rmtfs_stats[1] = 1;
+    if (!rc) {
+        qcom_tftp_init(&gMpssTftp, &link->qrtr, mpssTftpRead, mpssTftpFree, mpssTftpLog, nullptr);
+        qcom_tftp_set_write_cb(&gMpssTftp, mpssTftpWrite);
+        (void)qcom_qrtr_add_service(&link->qrtr, QCOM_TFTP_SVC_ID, 0x0001u, QCOM_TFTP_LISTEN_PORT0, mpssTftpRx, nullptr);
+        (void)qcom_qrtr_add_service(&link->qrtr, QCOM_TFTP_SVC_ID, 0x0000u, QCOM_TFTP_LISTEN_PORT0 + 1u, mpssTftpRx, nullptr);
+        (void)qcom_qrtr_add_service(&link->qrtr, QCOM_TFTP_SVC_ID, 0x0301u, QCOM_TFTP_LISTEN_PORT0 + 2u, mpssTftpRx, nullptr);
+        (void)qcom_qrtr_add_service(&link->qrtr, QCOM_TFTP_SVC_ID, 0x0003u, QCOM_TFTP_LISTEN_PORT0 + 3u, mpssTftpRx, nullptr);
+        qcom_qrtr_set_data_hook(&link->qrtr, mpssTftpRx, nullptr);
+    }
     if (!rc && gMpssQuery) {
         int status = socrates_mpss_status_attach(&gMpssStatus, &link->qrtr, &link->session);
 #ifndef SOCRATES_MPSS_CONTROL_ONLY
         if (!status && gMpssCold) {
-            gMpssStatus.trial.radio_only = 1;
+            gMpssStatus.trial.radio_only = 2;
             status = socrates_ipa_qmi_attach(&gMpssIpaQmi, &link->qrtr, &link->session);
             if (!status) gMpssIpaQmi.stats_pa = gMpssStatsPa;
         }
@@ -559,7 +813,7 @@ int mpssStartIpaFirmware() {
             }
         }
         socrates_mpss_ipa_stats[8] = voteRc ? voteRc : 1;
-        const int dmaRc = voteRc ? voteRc : ipaDmaPrepare(gMpssCold);
+        const int dmaRc = voteRc ? voteRc : ipaDmaPrepare(gMpssCold, gMpssCold ? gMpssStatsPa : 0);
         socrates_mpss_ipa_stats[5] = dmaRc ? dmaRc : 1;
         socrates_mpss_ipa_stats[6] = static_cast<int32_t>(gIpaDma.translation.leaf_pages);
         if (dmaRc) {
@@ -682,16 +936,16 @@ int mpssPowerOn(void *) {
 #ifndef SOCRATES_MPSS_CONTROL_ONLY
     if (!rc && gMpssCold) {
         socrates_mpss_trace[0] = 16;
+        if (lockSmem()) {
+            gMpssStatsRc = socrates_mpss_ipa_stats_alloc(&gSmem, kSmem, &gMpssStatsPa);
+            unlockSmem();
+        } else gMpssStatsRc = -EBUSY;
+        if (gMpssStatsRc && gMpssStatsRc != QcomSmemExists && gMpssStatsRc != QcomSmemNoSpace)
+            return gMpssStatsRc;
         rc = mpssRunIpa();
         if (!rc && (socrates_mpss_ipa_stats[17] != 1 ||
                     __atomic_load_n(&gIpaFaultStatus, __ATOMIC_RELAXED))) rc = -EIO;
         if (!rc) {
-            if (lockSmem()) {
-                gMpssStatsRc = socrates_mpss_ipa_stats_alloc(&gSmem, kSmem, &gMpssStatsPa);
-                unlockSmem();
-            } else gMpssStatsRc = -EBUSY;
-            if (gMpssStatsRc && gMpssStatsRc != QcomSmemExists && gMpssStatsRc != QcomSmemNoSpace)
-                return gMpssStatsRc;
             const uint32_t bits = SocratesMpssIpaClockValid | SocratesMpssIpaClockEnabled;
             if (qcom_smp2p_update(&gMpss->smp2p, gMpss->ipa_entry, bits, bits))
                 gMpss->ops->kick_smp2p(gMpss->context);
@@ -711,6 +965,7 @@ void mpssFinish(void *, int quiesced) {
     else mpssReleaseIpaMemoryVote();
     if (!dmaRc && !gMpssIpaPasAttempted) mpssIpaNocRelease();
 #endif
+    qcom_tftp_shutdown(&gMpssTftp);
     for (auto &file : gRmtfs.files) {
         if (file.snapshot) {
             bzero(file.snapshot, file.bytes);

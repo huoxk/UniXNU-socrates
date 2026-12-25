@@ -128,6 +128,24 @@ E16U 已发现服务 0x31，但该构建没有编入 IPA 固件启动及 QMI 握
 
 主机已验证双端口路由、同一会话内 RMTFS 和 IPA 共存、GLINK 背压、错误结果、超时断线、禁止绑定、共享区保护及低地址边界。用模拟地址对照固定版本编码器，178 和 189 字节的 INIT_DRIVER 以及非零 SRAM 偏移样本逐字节相同。原厂三份 b00 结合模拟哈希段通过元数据回放。16 KiB arm64e iOS 27.0.1 24A446 增量镜像已做本地打包校验。硬件启动、握手、无线电状态和注册均待实测。
 
+### E16MA–E16MG 实机结果（5G NR 驻网里程碑）
+
+`E16MA`–`E16MG` 依次定位并修复了 IPA 冷启动、GSI 门铃、QRTR 流控、过滤规则确认、TFTP 大文件读取与 DMS 状态机问题，在实机上完成 5G NR 驻网验证（`E16MG-1509d542`，167 秒，84 槽，`write_errors=0`）：
+
+- **E16MA**：APPS SMMU 仅路由 `SID 0x4a0`（排除 `0x4a2`），补齐 `0x146a8000 + 0x2000` OCIMEM 与 SMEM 497 映射，页表池扩至 64 KiB。实机定位 GSI EE0 默认 `CNTXT_INTSET=0`（MSI）导致的越界写入故障（`fsr=2 far=3dd1d3768 syn=5a0010`）。
+- **E16MB**：在 `socrates_gsi_allocate` 屏蔽 EE0 中断并设置 `0x25220=1`（IRQ 模式），SMMU 故障清零（`fsr=0 far=0 syn=0 gfsr=0/0`），`rings=1 endpoints=1 global=1 tables=1`。
+- **E16MC**：GSI 64 位门铃先写高 32 位 `0` 再写低 32 位，`CMD_TX` 通道 `channel_qos` 补上 `USE_DB_ENG`（`1 << 10`），清零 `ev_context + 0x24..0x34`。实机达成 `submit=1` 与完整 QMI `0x31` 握手（`peer=1 reg=1 init=1 ack=1 uc=1 ind=1 fail=0 other=23`）。
+- **E16MD**：修复 `QcomQrtr.c` 的 `QCOM_QRTR_RESUME_TX` 方向与负载（由本机 `dst_port` 发往 `(src_node, src_port)`，负载携带 `{local_node, dst_port}`），消除 10 包后超时；在 `SocratesIpaDma.c` 补充 `0x23` 后自动发送 `0x24` (`FILTER_INSTALLED_NOTIF_REQ`)，实机 `filt=1/1/0`、`tx=18 rx=18 timeout=0`、`UIM 0x0038` 主订阅激活（`bind=2/0 usim=7 primary=2/7`）。
+- **E16ME**：增加纯 RAM TFTP 覆写层、`seek` 选项与路径日志，排除 `mode=3 → LOW_POWER(1)` 过渡路径（错误 `60`），确认缺失的 MCFG/RF 请求。
+- **E16MF**：修复重复 `WRQ` 截断并将只读固件单文件上限从 `512 KiB` 放宽到 `4 MiB`；同步接入只读保护与按需共享的 `DHMS (0x34)`/`SSREQ (0x35)`（实机 `dhms=0/0 ssreq=0`）。基带经 TFTP 完整拉取大体积配置（`glink=3053/3024`、`res=262`），进入 `DMS mode=5`、`NAS reg=2`、`remote=50`。
+- **E16MG**：在 `mpss-start=4` 状态机中支持 `mode=5 → LPM(1) → ONLINE(0)`。实机 `t=74s` 达成并稳定维持至 `t=167s`：
+  - `[mpss-dms] mode=0`（`online=2/0`）
+  - `[mpss-sim] usim=7/255 gw=0000/ffff primary=2/7`（`bind=2/0`）
+  - `[mpss-nas] reg=1 cs=2 ps=1 radio=12`（已注册、PS 附着、**5G NR**）
+  - `[mpss-trial] healthy=1 gate=7 seen=f`
+  - `[ipa smmu] rc=1 bank=7 fsr=0 far=0 syn=0 gfsr=0/0 submit=1`
+  - `[rmtfs] nv=4 reg=1 req=7 err=0 drop=0`（严格只读 UFS）
+
 ## MPSS 控制传输
 
 `package/SocratesMpssLink.c` 接收 MPSS owner 交付的 AP↔MPSS SMEM 分区，沿项目 478–480 的两个 FIFO 经 GLINK `IPCRTR` 建立 QRTR 会话。模块校验 FIFO 位置和大小，支持 modem 晚于 AP 发布接收 FIFO，按序重试背压中的待发帧，断链时丢弃上一会话的队列并撤回远端服务。SMEM 申请、IPCC 门铃、PAS 启动和时钟投票由 owner 提供。SMEM 项目、FIFO 大小及初始接收意图参考已固定的 Xigua MPSS 实现。

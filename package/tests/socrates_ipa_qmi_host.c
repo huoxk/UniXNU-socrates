@@ -34,12 +34,12 @@ static int send_packet(void *owner, const uint8_t *p, uint32_t bytes)
         assert(a.indication_port && a.peer_seen);
         ++tx;
     } else {
-        assert(h[3] == Server && h[7] == 91 && h[5] == 14);
+        assert(h[3] == Server && h[7] == 91 && h[5] >= 14);
         if (p[32] == 4) {
             assert(a.uc_ready && a.modem_ready && !p[33] && !p[34] && p[35] == 0x22);
             ++ind;
         } else {
-            assert(p[32] == 2 && (p[35] == 0x20 || p[35] == 0x35));
+            assert(p[32] == 2 && (p[35] == 0x20 || p[35] == 0x23 || p[35] == 0x27 || p[35] == 0x35));
             ++ack;
         }
     }
@@ -146,5 +146,9 @@ int main(void)
     assert(socrates_ipa_qmi_poll(&a,&q,0x1b41,1)<0 && a.failed==IpaQmiBadContext);
     setup();
     assert(socrates_ipa_qmi_poll(&a,&q,0x5000,1)<0 && a.failed==IpaQmiBadContext);
-    puts("PASS six ports, IPA registration, INIT, ready, backpressure, malformed/duplicate, refusal, timeout, session loss");
+    initiate();
+    request(0x27);
+    request(0x23);
+    assert(ack==3 && a.other==0x23);
+    puts("PASS six ports, IPA registration, INIT, ready, 0x23/0x27 replies, backpressure, malformed/duplicate, refusal, timeout, session loss");
 }

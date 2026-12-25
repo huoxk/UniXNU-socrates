@@ -216,3 +216,51 @@ void sheng_fw_close(void *handle)
     if (fw->vnode) vnode_close(fw->vnode, FREAD, vfs_context_kernel());
     IOFreeType(fw, struct sheng_fw);
 }
+
+int sheng_modem_fat_read(const char *req_path, uint8_t **out_buf, uint32_t *out_len)
+{
+    if (!req_path || !out_buf || !out_len) return -1;
+    *out_buf = NULL;
+    *out_len = 0;
+    if (!strncmp(req_path, "/readwrite/ota_firewall/", 24)) {
+        uint8_t *raw = IOMallocData(8);
+        if (!raw) return -1;
+        *(uint32_t *)raw = 8u;
+        *out_buf = raw + 4;
+        *out_len = 0;
+        return 0;
+    }
+    const char *rel = NULL;
+    if (!strncmp(req_path, "/readonly/firmware/", 19)) rel = req_path + 19;
+    else if (!strncmp(req_path, "/readonly/", 10)) rel = req_path + 10;
+    if (!rel || !rel[0]) return -1;
+    for (const char *p = rel; *p; ++p) {
+        if (*p == '\\') return -1;
+        if (p[0] == '.' && p[1] == '.' && (p == rel || p[-1] == '/') && (p[2] == 0 || p[2] == '/'))
+            return -1;
+    }
+    if (mountPartition()) return -1;
+    FatFile f;
+    if (fat_open(gVolume, rel, &f) || f.size > 4u * 1024u * 1024u) return -1;
+    const uint32_t sz = (uint32_t)f.size;
+    const uint32_t alloc_sz = 4u + (sz ? sz : 1u);
+    uint8_t *raw = IOMallocData(alloc_sz);
+    if (!raw) return -1;
+    *(uint32_t *)raw = alloc_sz;
+    if (sz && fat_read(gVolume, &f, 0, raw + 4, sz)) {
+        IOFreeData(raw, alloc_sz);
+        return -1;
+    }
+    *out_buf = raw + 4;
+    *out_len = sz;
+    return 0;
+}
+
+void sheng_modem_fat_free(uint8_t *buf)
+{
+    if (!buf) return;
+    uint8_t *raw = buf - 4;
+    const uint32_t alloc_sz = *(const uint32_t *)raw;
+    if (alloc_sz >= 5u && alloc_sz <= 4u * 1024u * 1024u + 8u)
+        IOFreeData(raw, alloc_sz);
+}

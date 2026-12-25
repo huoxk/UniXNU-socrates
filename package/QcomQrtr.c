@@ -88,6 +88,13 @@ void qcom_qrtr_set_service_hook(QcomQrtr *q, QcomQrtrServiceEvent hook, void *co
     q->service_hook_context = context;
 }
 
+void qcom_qrtr_set_data_hook(QcomQrtr *q, QcomQrtrReceive hook, void *context)
+{
+    if (!q) return;
+    q->data_hook = hook;
+    q->data_hook_context = context;
+}
+
 static void remote_server(QcomQrtr *q, const uint8_t *w, int add)
 {
     const uint32_t service = le32(w), instance = le32(w + 4), node = le32(w + 8), port = le32(w + 12);
@@ -131,10 +138,14 @@ int qcom_qrtr_receive(QcomQrtr *q, const uint8_t *packet, uint32_t length)
         unsigned i = 0;
         while (i < q->local_count && q->local[i].port != dst_port) ++i;
         if (i < q->local_count) q->local[i].receive(q->local[i].context, q, dst_port, src_node, src_port, data, size);
+        else if (q->data_hook) q->data_hook(q->data_hook_context, q, dst_port, src_node, src_port, data, size);
         else q->rx_unrouted++;
         if (confirm) {  /* the sender waits for this before it sends more to the port */
-            const uint32_t words[4] = {src_node, src_port, 0, 0};
-            if (!control(q, QCOM_QRTR_RESUME_TX, words)) q->resumes_sent++;
+            uint8_t pkt[CTRL_BYTES] = {0};
+            put32(pkt, QCOM_QRTR_RESUME_TX);
+            put32(pkt + 4, q->local_node);
+            put32(pkt + 8, dst_port);
+            if (!emit(q, QCOM_QRTR_RESUME_TX, dst_port, src_node, src_port, pkt, sizeof pkt)) q->resumes_sent++;
         }
         return 0;
     }
@@ -150,6 +161,24 @@ int qcom_qrtr_receive(QcomQrtr *q, const uint8_t *packet, uint32_t length)
     case QCOM_QRTR_NEW_SERVER:
     case QCOM_QRTR_DEL_SERVER:
         if (size >= CTRL_BYTES) remote_server(q, data + 4, type == QCOM_QRTR_NEW_SERVER);
+        break;
+    case QCOM_QRTR_NEW_LOOKUP:
+        if (size >= CTRL_BYTES && q->hello_received) {
+            const uint32_t svc = le32(data + 4);
+            unsigned matched = 0;
+            for (unsigned i = 0; i < q->local_count; ++i)
+                if (!(q->client_mask & (1u << i)) && q->local[i].service && (!svc || q->local[i].service == svc)) {
+                    announce(q, i);
+                    ++matched;
+                }
+            if (svc && !matched) {
+                unsigned seen = 0;
+                for (unsigned i = 0; i < q->missed_lookup_count && i < 8u; ++i)
+                    if (q->missed_lookups[i] == svc) seen = 1;
+                if (!seen && q->missed_lookup_count < 8u)
+                    q->missed_lookups[q->missed_lookup_count++] = svc;
+            }
+        }
         break;
     case QCOM_QRTR_BYE:
         if (q->service_hook) {

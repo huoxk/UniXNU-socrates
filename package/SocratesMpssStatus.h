@@ -34,7 +34,7 @@ typedef struct {
     SocratesMpssAction online, bind;
     uint64_t deadline, online_since;
     uint16_t sample;
-    uint8_t enabled, healthy, gate, seen, offline_count, settling, radio_only;
+    uint8_t enabled, healthy, gate, seen, offline_count, settling, radio_only, online_tries;
     uint8_t aid_len, aid[32]; /* transient USIM application selector, never logged */
 } SocratesMpssTrial;
 

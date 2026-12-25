@@ -211,3 +211,10 @@ int socrates_mpss_rmtfs_request(void *buffer, size_t bytes, uint64_t phys, uint6
         return -1;
     return mpss_scm_request(buffer, bytes, phys, base, SocratesMpssRmtfsBytes, 1, reclaim);
 }
+
+int socrates_mpss_share_request(void *buffer, size_t bytes, uint64_t phys, uint64_t base, uint64_t size, int reclaim)
+{
+    if (!base || !size || ((base | size) & 0x3fffu) || size > UINT64_MAX - base)
+        return -1;
+    return mpss_scm_request(buffer, bytes, phys, base, size, 1, reclaim);
+}

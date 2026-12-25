@@ -32,7 +32,7 @@ void socrates_ipa_dma_layout(SocratesIpaDmaLayout *layout)
     layout->mapped_bytes = (cursor + page_mask) & ~page_mask;
 }
 
-ArmSmmu4KStatus socrates_ipa_dma_tables(uint64_t pool_phys, uint64_t data_phys,
+ArmSmmu4KStatus socrates_ipa_dma_tables(uint64_t pool_phys, uint64_t data_phys, uint32_t stats_pa,
                                       uint64_t *tables, ArmSmmu4KResult *result)
 {
     if (!result) return ArmSmmu4KArgument;
@@ -42,9 +42,27 @@ ArmSmmu4KStatus socrates_ipa_dma_tables(uint64_t pool_phys, uint64_t data_phys,
     if (!pool_phys || !data_phys || ((pool_phys | data_phys) & (SocratesIpaDmaGranule - 1)) ||
         layout.mapped_bytes > SocratesIpaDmaBytes)
         return ArmSmmu4KBadRange;
+    if ((data_phys < (uint64_t)SocratesIpaSmemBase + SocratesIpaSmemWindow &&
+         data_phys + layout.mapped_bytes > SocratesIpaSmemBase) ||
+        (data_phys < (uint64_t)SocratesIpaImemBase + SocratesIpaImemBytes &&
+         data_phys + layout.mapped_bytes > SocratesIpaImemBase))
+        return ArmSmmu4KBadRange;
+    const unsigned rw = ArmSmmu4KRead | ArmSmmu4KWrite;
+    ArmSmmu4KRange ranges[3] = {
+        {SocratesIpaImemBase, SocratesIpaImemBase, SocratesIpaImemBytes, rw, 0, 2},
+        {SocratesIpaDmaBase, data_phys, layout.mapped_bytes, rw, 1, 3},
+    };
+    size_t range_count = 2;
+    if (stats_pa) {
+        if ((stats_pa & 7u) || stats_pa < SocratesIpaSmemBase ||
+            stats_pa > SocratesIpaSmemBase + SocratesIpaSmemWindow - SocratesIpaSmemStatsBytes)
+            return ArmSmmu4KBadRange;
+        const uint32_t smem_base = stats_pa & ~0xfffu;
+        const uint32_t smem_span = ((stats_pa & 0xfffu) + SocratesIpaSmemStatsBytes + 0xfffu) & ~0xfffu;
+        ranges[range_count++] = (ArmSmmu4KRange){smem_base, smem_base, smem_span, rw, 0, 2};
+    }
     const ArmSmmu4KConfig config = {32, 32, pool_phys, SocratesIpaDmaBytes / 4096};
-    const ArmSmmu4KRange range = {SocratesIpaDmaBase, data_phys, layout.mapped_bytes, ArmSmmu4KRead | ArmSmmu4KWrite, 1, 3};
-    return ArmSmmu4KBuild(&config, &range, 1, tables, SocratesIpaDmaTablePages, result);
+    return ArmSmmu4KBuild(&config, ranges, range_count, tables, SocratesIpaDmaTablePages, result);
 }
 
 int socrates_ipa_gsi_slot(const SocratesIpaGsiRing *ring, uint64_t pointer, uint32_t *slot)
@@ -79,7 +97,7 @@ static int gsi_context(const SocratesIpaGsiRing *ring, unsigned index, unsigned 
         .channel_config = protocol | ((uint32_t)ring->toward_ipa << 7) | (16u << 24),
         .channel_length = bytes | ((uint32_t)event << 24),
         .tre_iova = SocratesIpaDmaBase + ring->tre,
-        .channel_qos = (1u << 24) | (command ? 15u : (1u << 10)),
+        .channel_qos = (1u << 24) | (1u << 10) | (command ? 15u : 1u),
         .channel_scratch2 = ((tlv_counts[index] - 1u) * SocratesIpaGsiElementBytes) << 16,
         .event_config = protocol | (1u << 7) | (16u << 24),
         .event_length = bytes,
@@ -175,6 +193,16 @@ int socrates_gsi_allocate(const SocratesGsiIo *io, const SocratesIpaGsiContext *
         if (gsi_state(io, plan[i].event_reg) || gsi_state(io, plan[i].channel_reg))
             return SocratesGsiBusy;
 
+    /* Polled EE0 setup: mask all GSI IRQ sources and switch INTSET from reset-default
+     * MSI (0) to IRQ (1) so GSI never emits an MSI write to an uninitialized address. */
+    io->write(io->cookie, 0x25088u, 0u);
+    io->write(io->cookie, 0x25094u, 0u);
+    io->write(io->cookie, 0x250a0u, 0u);
+    io->write(io->cookie, 0x250acu, 0u);
+    io->write(io->cookie, 0x25204u, 0u);
+    io->write(io->cookie, 0x25210u, 0u);
+    io->write(io->cookie, 0x25220u, 1u);
+
     for (unsigned i = 0; i < SocratesIpaGsiChannels; ++i) {
         const SocratesIpaGsiContext *c = &plan[i];
         int rc = gsi_command(io, c->event_reg, 1, 0, 0, GsiAllocated);
@@ -189,6 +217,8 @@ int socrates_gsi_allocate(const SocratesGsiIo *io, const SocratesIpaGsiContext *
             !gsi_program(io, c->event_reg, 12, 0, UINT32_MAX) ||
             !gsi_program(io, c->event_reg, 0x20, c->event_moderation, 0xffffffu))
             return SocratesGsiReadback;
+        for (uint32_t off = 0x24u; off <= 0x34u; off += 4u)
+            io->write(io->cookie, c->event_reg + off, 0u);
 
         rc = gsi_command(io, c->channel_reg, 0, 0, 0, GsiAllocated);
         if (rc) {
@@ -567,6 +597,7 @@ static int ipa_submit_batch(const SocratesGsiIo *io, const SocratesIpaGsiContext
     if (io->read(io->cookie, producer_reg) != producer) return SocratesGsiReadback;
 
     ++run->submitted;
+    io->write(io->cookie, GsiChannelDb + 8 * channel + 4, 0u);
     io->write(io->cookie, GsiChannelDb + 8 * channel, cmd->tre_iova + bytes * end);
     for (unsigned i = 0; i <= 500; ++i) {
         const uint32_t next = io->read(io->cookie, producer_reg);
@@ -580,6 +611,7 @@ static int ipa_submit_batch(const SocratesGsiIo *io, const SocratesIpaGsiContext
                 return SocratesGsiReadback;
             ++run->events;
             ++run->batches;
+            io->write(io->cookie, event_db + 4, 0u);
             io->write(io->cookie, event_db, producer);
             return SocratesGsiOk;
         }
@@ -597,6 +629,7 @@ int socrates_ipa_submit_tables(const SocratesGsiIo *io, const SocratesGsiIo *ipa
     if (lease->uncertain || lease->started || !(lease->channels & lease->events & 1u) ||
         run->submitted || run->context_written) return SocratesGsiBusy;
     const unsigned event = (cmd->event_reg - GsiEvBase) / GsiStride;
+    io->write(io->cookie, GsiEventDb + 8 * event + 4, 0u);
     io->write(io->cookie, GsiEventDb + 8 * event,
               cmd->event_iova + cmd->event_length - SocratesIpaGsiElementBytes);
     int rc = gsi_command(io, cmd->channel_reg, 0, GsiStart, GsiAllocated, GsiStarted);
@@ -651,6 +684,7 @@ static uint32_t gsi_event_db(const SocratesIpaGsiContext *context)
 static void gsi_data_kick(const SocratesGsiIo *io, const SocratesIpaGsiRing *ring,
                          const SocratesIpaGsiContext *context, unsigned producer)
 {
+    io->write(io->cookie, GsiChannelDb + 8u * ring->channel + 4u, 0u);
     io->write(io->cookie, GsiChannelDb + 8u * ring->channel,
               context->tre_iova + SocratesIpaGsiElementBytes * producer);
 }
@@ -661,6 +695,7 @@ static int gsi_data_start(const SocratesGsiIo *io, const SocratesIpaGsiContext *
     const uint8_t bit = (uint8_t)(1u << index);
     if (lease->uncertain || !(lease->channels & lease->events & bit) || (lease->started & bit))
         return SocratesGsiBusy;
+    io->write(io->cookie, gsi_event_db(context) + 4u, 0u);
     io->write(io->cookie, gsi_event_db(context),
               context->event_iova + context->event_length - SocratesIpaGsiElementBytes);
     const int rc = gsi_command(io, context->channel_reg, 0, GsiStart, GsiAllocated, GsiStarted);
@@ -708,6 +743,7 @@ static int gsi_data_completion(const uint8_t *entry, uint32_t expected, unsigned
 static void gsi_ack_data(const SocratesGsiIo *io, const SocratesIpaGsiContext *context, unsigned next, unsigned entries)
 {
     const unsigned ack = (next + entries - 1) % entries;
+    io->write(io->cookie, gsi_event_db(context) + 4u, 0u);
     io->write(io->cookie, gsi_event_db(context), context->event_iova + SocratesIpaGsiElementBytes * ack);
 }
 
@@ -854,7 +890,9 @@ int socrates_ipa_tx_send(const SocratesGsiIo *io, const SocratesIpaGsiRing *ring
 
 enum {
     IpaQmiRegister = 0x20, IpaQmiInitDriver = 0x21, IpaQmiInitIndication = 0x22,
+    IpaQmiInstallFilter = 0x23, IpaQmiConfigReq = 0x27,
     IpaQmiDriverReady = 0x35, IpaQmiModemInstance = 0x201, IpaQmiTimeoutMs = 60000,
+    IpaFilterSpecExBytes = 173, IpaFilterMaxRules = 64,
 };
 
 static void ipa_qmi_header(uint8_t *out, uint8_t type, uint16_t txn, uint16_t message, unsigned size)
@@ -932,6 +970,49 @@ void socrates_ipa_qmi_receive(void *owner, QcomQrtr *router, uint32_t port, uint
         qcom_qmi_parse(data, size, &m) || m.length != size - QCOM_QMI_HEADER ||
         !ipa_qmi_fields(&m, &result)) return;
     if (m.type == QCOM_QMI_REQUEST && port == SocratesIpaQmiPort) {
+        if (m.message == IpaQmiConfigReq && qmi->indication_port == from) {
+            qmi->other = m.message;
+            (void)ipa_qmi_result(router, node, from, QCOM_QMI_RESPONSE, m.transaction, m.message);
+            return;
+        }
+        if (m.message == IpaQmiInstallFilter && qmi->indication_port == from) {
+            qmi->other = m.message;
+            uint32_t spec_len = 0;
+            const uint8_t *spec = qcom_qmi_tlv(&m, 0x15, &spec_len);
+            uint8_t count = 0;
+            if (spec) {
+                if (!spec_len || spec[0] > IpaFilterMaxRules ||
+                    spec_len != 1u + (uint32_t)spec[0] * IpaFilterSpecExBytes)
+                    return;
+                count = spec[0];
+            }
+            uint8_t reply[18 + 4 * IpaFilterMaxRules] = {0};
+            const unsigned total = 18u + 4u * count;
+            ipa_qmi_header(reply, QCOM_QMI_RESPONSE, m.transaction, m.message, total);
+            reply[7] = 2;
+            reply[8] = 4;
+            reply[14] = 0x11;
+            ipa_put_le(reply + 15, 1u + 4u * count, 2);
+            reply[17] = count;
+            for (unsigned i = 0; i < count; ++i) {
+                const uint8_t *rule = spec + 1u + i * IpaFilterSpecExBytes;
+                uint32_t rid = 0;
+                for (unsigned b = 0; b < 4; ++b) {
+                    reply[18u + 4u * i + b] = rule[168u + b];
+                    rid |= (uint32_t)rule[168u + b] << (8u * b);
+                }
+                qmi->filter_rules[i] = rid;
+            }
+            qmi->filter_count = count;
+            if (count) {
+                qmi->filter_pending = 1;
+                qmi->filter_sent = 0;
+                qmi->filter_acked = 0;
+                qmi->filter_error = 0;
+            }
+            (void)qcom_qrtr_send_data(router, SocratesIpaQmiPort, node, from, reply, total);
+            return;
+        }
         if (m.message != IpaQmiRegister && m.message != IpaQmiDriverReady) {
             qmi->other = m.message;
             return;
@@ -955,6 +1036,12 @@ void socrates_ipa_qmi_receive(void *owner, QcomQrtr *router, uint32_t port, uint
         qmi->error = (uint16_t)(result[2] | (result[3] << 8));
         if (result[0] || result[1] || qmi->error) qmi->failed = IpaQmiRejected;
         else qmi->modem_ready = 1;
+    } else if (port == SocratesIpaQmiClient && m.type == QCOM_QMI_RESPONSE && m.message == 0x24u && qmi->filter_sent &&
+               !qmi->filter_acked && !qmi->failed && m.transaction == 2u &&
+               node == qmi->remote_node && from == qmi->remote_port) {
+        if (!result) return;
+        qmi->filter_error = (uint16_t)(result[2] | (result[3] << 8));
+        if (!result[0] && !result[1] && !qmi->filter_error) qmi->filter_acked = 1;
     }
 }
 
@@ -1025,7 +1112,7 @@ int socrates_ipa_qmi_poll(SocratesIpaQmi *qmi, QcomQrtr *router, uint32_t packet
     qmi->peer_seen = 1;
     if (!qmi->indication_port) return 0;
     if (!qmi->sent) {
-        uint8_t data[QCOM_QRTR_TX_PACKET_BYTES - QCOM_QRTR_HEADER];
+        uint8_t data[256];
         qmi->transaction = 1;
         const unsigned bytes = ipa_qmi_init_request(data, packet_context - IpaModemContext, qmi->transaction, qmi->stats_pa);
         if (!qcom_qrtr_send_data(router, SocratesIpaQmiClient, node, peer, data, bytes)) qmi->sent = 1;
@@ -1033,5 +1120,20 @@ int socrates_ipa_qmi_poll(SocratesIpaQmi *qmi, QcomQrtr *router, uint32_t packet
     if (!qmi->indicated && qmi->modem_ready && qmi->uc_ready &&
         !ipa_qmi_result(router, node, qmi->indication_port, QCOM_QMI_INDICATION, 0, IpaQmiInitIndication))
         qmi->indicated = 1;
+    if (qmi->indicated && qmi->filter_pending && !qmi->filter_sent && qmi->filter_count &&
+        qmi->filter_count <= IpaFilterMaxRules) {
+        uint8_t notif[27 + 4 * IpaFilterMaxRules] = {0};
+        const unsigned count = qmi->filter_count;
+        const unsigned total = 27u + 4u * count;
+        ipa_qmi_header(notif, QCOM_QMI_REQUEST, 2u, 0x24u, total);
+        notif[7] = 1; notif[8] = 4; ipa_put_le(notif + 10, 2u, 4);
+        notif[14] = 2; notif[15] = 2; ipa_put_le(notif + 17, 0u, 2);
+        notif[19] = 3; notif[20] = 1; notif[22] = 0;
+        notif[23] = 0x17; ipa_put_le(notif + 24, 1u + 4u * count, 2);
+        notif[26] = (uint8_t)count;
+        for (unsigned i = 0; i < count; ++i) ipa_put_le(notif + 27u + 4u * i, qmi->filter_rules[i], 4);
+        if (!qcom_qrtr_send_data(router, SocratesIpaQmiClient, node, peer, notif, total))
+            qmi->filter_sent = 1;
+    }
     return qmi->indicated;
 }

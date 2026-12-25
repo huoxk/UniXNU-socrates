@@ -7,7 +7,7 @@ static const struct { uint16_t service, message, local; uint8_t tlv; } spec[Mpss
     {0x0b, 0x2f, 0x4003, 0x10}, {0x03, 0x24, 0x4004, 0x01},
     {0x02, 0x2d, 0x4006, 0x01} /* 0x4005 is reserved for IPA */
 };
-enum { Unknown = 255, NoReason = 0x10000, TimeoutMs = 4000, IntervalMs = 10000, MaxAttempts = 8, TrialAttempts = 14 };
+enum { Unknown = 255, NoReason = 0x10000, TimeoutMs = 4000, IntervalMs = 10000, MaxAttempts = 8, TrialAttempts = 20 };
 static const SocratesMpssSim empty_sim = {
     .card_error = {Unknown, Unknown}, .apps = {Unknown, Unknown}, .usim = {Unknown, Unknown},
     .primary = 0xffff, .secondary = 0xffff, .primary_type = Unknown, .primary_state = Unknown
@@ -70,7 +70,7 @@ static int cards(SocratesMpssStatus *s, const uint8_t *p, unsigned n)
     }
     if (at != n) return -1;
     SocratesMpssTrial *a = &s->trial;
-    if (a->enabled && !a->radio_only && !a->bind.state && usims == 1 && sim.usim[0] == 1 &&
+    if (a->enabled && a->radio_only != 1 && !a->bind.state && usims == 1 && sim.usim[0] == 1 &&
         sim.primary == 0xffff && sim.secondary == 0xffff && p[selector] <= sizeof a->aid) {
         a->aid_len = p[selector];
         for (unsigned j = 0; j < a->aid_len; ++j) a->aid[j] = p[selector + 1 + j];
@@ -192,7 +192,7 @@ int socrates_mpss_status_attach(SocratesMpssStatus *s, QcomQrtr *q, const uint32
     return 0;
 }
 
-static void request_once(SocratesMpssStatus *s, QcomQrtr *q, unsigned i, uint64_t now)
+static void request_once_mode(SocratesMpssStatus *s, QcomQrtr *q, unsigned i, uint64_t now, uint8_t dms_mode)
 {
     SocratesMpssTrial *a = &s->trial;
     SocratesMpssAction *op = i == MpssDms ? &a->online : &a->bind;
@@ -200,7 +200,7 @@ static void request_once(SocratesMpssStatus *s, QcomQrtr *q, unsigned i, uint64_
     if (!++s->serial) ++s->serial;
     op->transaction = s->serial;
     uint8_t req[17 + sizeof a->aid] = {QCOM_QMI_REQUEST, (uint8_t)s->serial,
-        (uint8_t)(s->serial >> 8), 0x2e,0,4,0, 1,1,0,0}; /* DMS ONLINE */
+        (uint8_t)(s->serial >> 8), 0x2e,0,4,0, 1,1,0,dms_mode}; /* DMS SET_OPERATING_MODE */
     unsigned len = 11;
     if (i == MpssUim) {
         /* Primary GW activate. UIM request slots start at one, status indices at zero. */
@@ -215,6 +215,31 @@ static void request_once(SocratesMpssStatus *s, QcomQrtr *q, unsigned i, uint64_
     a->deadline = now + TimeoutMs;
     op->state = qcom_qrtr_send_data(q, spec[i].local, t->node, t->port, req, len) ?
         MpssBusy : MpssPending;
+    if (i == MpssDms && op->state == MpssPending) ++a->online_tries;
+}
+
+static void request_once(SocratesMpssStatus *s, QcomQrtr *q, unsigned i, uint64_t now)
+{
+    request_once_mode(s, q, i, now, 0);
+}
+
+static int radio_card_ready(const SocratesMpssStatus *s)
+{
+    if (s->cards < 1 || s->cards > 2) return 0;
+    int any_usim = 0;
+    for (unsigned slot = 0; slot < s->cards; ++slot) {
+        if (s->sim.usim[slot] == 2) return 0; /* PIN-locked USIM */
+        if (s->card[slot] == 1 && (s->sim.usim[slot] == 1 || s->sim.usim[slot] == 7)) {
+            any_usim = 1;
+            continue;
+        }
+        if (s->card[slot] == 1 && !s->sim.apps[slot]) continue;
+        if (!s->sim.apps[slot] && (s->card[slot] == 0 ||
+            (s->card[slot] == 2 && s->sim.card_error[slot] == 3)))
+            continue;
+        return 0;
+    }
+    return any_usim;
 }
 
 /* Only act on fresh GETs from all three services. SET replies are never proof
@@ -230,29 +255,58 @@ static uint8_t trial_sample(SocratesMpssStatus *s, QcomQrtr *q, uint64_t now)
     if (s->sim.primary != 0xffff) a->seen |= 2;
     if (s->sim.primary_type == 2 && s->sim.primary_state == 7) a->seen |= 4;
     if (s->registration == 1) a->seen |= 8;
-    if (s->mode != 3) a->offline_count = 0;
+    const int cold_mode_ok = (a->radio_only == 2 && (s->mode == 1 || s->mode == 5));
+    if (s->mode != 3 && !cold_mode_ok) a->offline_count = 0;
     if (s->mode) a->settling = 0;
     if (s->restricted == 1 || (s->offline_reason && s->offline_reason != NoReason) ||
-        (s->mode != 0 && s->mode != 3)) {
+        (s->mode != 0 && s->mode != 3 && !cold_mode_ok)) {
         a->settling = a->offline_count = 0;
         return TrialMode;
     }
-    if (s->card[0] != 1 || (s->cards != 1 && !(s->cards == 2 && !s->sim.apps[1] &&
-        (s->card[1] == 0 || (s->card[1] == 2 && s->sim.card_error[1] == 3)))) ||
-        (s->sim.usim[0] != 1 && s->sim.usim[0] != 7)) {
+    const int card_ok = a->radio_only
+        ? radio_card_ready(s)
+        : (s->card[0] == 1 && (s->cards == 1 || (s->cards == 2 && !s->sim.apps[1] &&
+           (s->card[1] == 0 || (s->card[1] == 2 && s->sim.card_error[1] == 3)))) &&
+           (s->sim.usim[0] == 1 || s->sim.usim[0] == 7));
+    if (!card_ok) {
         a->settling = a->offline_count = 0;
         return TrialCard;
     }
-    if (s->sim.primary != 0xffff || s->sim.secondary != 0xffff || s->registration == 1 ||
-        (a->seen & (2 | 8))) return TrialMapping;
+    if (a->radio_only) {
+        if (s->registration == 1 || (a->seen & 8)) return TrialMapping;
+    } else if ((!a->bind.state && (s->sim.primary != 0xffff || s->sim.secondary != 0xffff || (a->seen & 2))) ||
+               s->registration == 1 || (a->seen & 8)) {
+        return TrialMapping;
+    }
     if (s->query[MpssDms].sent >= TrialAttempts - 1) return TrialEnd;
-    if (s->mode == 3) {
+    if (s->mode == 3 || cold_mode_ok) {
         if (a->seen & 1) return TrialMode;
+        const unsigned max_tries = a->radio_only == 2 ? 6u : 3u;
+        if (a->radio_only == 2 && (s->mode == 1 || s->mode == 3) && a->online.state == MpssValid &&
+            a->online_tries < max_tries) {
+            a->online.state = 0;
+            a->online.error = 0;
+            request_once_mode(s, q, MpssDms, now, 0u);
+            return TrialSet;
+        }
+        if (a->radio_only && a->online.state == MpssQmiError &&
+            a->online.error == 52 && a->online_tries < max_tries) {
+            if (a->radio_only == 2 && !a->bind.state && a->aid_len) {
+                request_once(s, q, MpssUim, now);
+                return TrialBind;
+            }
+            a->online.state = 0;
+            a->online.error = 0;
+            a->offline_count = 1;
+            return TrialOffline;
+        }
         if (++a->offline_count < 2) return TrialOffline;
-        request_once(s, q, MpssDms, now);
+        const uint8_t target_mode = (a->radio_only == 2 && s->mode == 5) ? 1u : 0u;
+        request_once_mode(s, q, MpssDms, now, target_mode);
         return TrialSet;
     }
-    if (a->radio_only) return TrialEnd;
+    if (a->radio_only == 1) return TrialEnd;
+    if (a->radio_only == 2 && s->sim.primary != 0xffff) return TrialEnd;
     if (!a->settling) {
         a->settling = 1;
         a->online_since = now;

@@ -25,14 +25,24 @@ IpaDma gIpaDma;
 Window gIpaGsi;
 Window gIpaRegisters;
 Window gIpaSmmu;  // Kept mapped until reset because the SPI API has no detach.
-uint32_t gIpaFaultOffset, gIpaFaultStatus;
+uint32_t gIpaFaultOffset, gIpaFaultStatus, gIpaFaultSyn, gIpaFaultIntid;
+uint64_t gIpaFaultFar;
+extern "C" int armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
 
 void ipaSmmuFault(void *) {
     const uint32_t offset = __atomic_load_n(&gIpaFaultOffset, __ATOMIC_ACQUIRE);
     if (!offset) return;
     const uint32_t status = rd(gIpaSmmu, offset + 0x58) & 0xc00001feu;
     if (!status) return;
+    const uint64_t far = (uint64_t)rd(gIpaSmmu, offset + 0x60) |
+                         ((uint64_t)rd(gIpaSmmu, offset + 0x64) << 32);
+    const uint32_t syn = rd(gIpaSmmu, offset + 0x68);
+    uint64_t expected = 0;
+    __atomic_compare_exchange_n(&gIpaFaultFar, &expected, far, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+    uint32_t expSyn = 0;
+    __atomic_compare_exchange_n(&gIpaFaultSyn, &expSyn, syn, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
     __atomic_fetch_or(&gIpaFaultStatus, status, __ATOMIC_RELAXED);
+    if (gIpaFaultIntid && armcpu_spi_mask) (void)armcpu_spi_mask(gIpaFaultIntid, true);
     wr(gIpaSmmu, offset + 0x58, status);
 }
 
@@ -76,16 +86,18 @@ int ipaSmmuStart() {
     if (ArmSmmu4KBindMmio(&gIpaSmmuMmio, &gIpaSmmuContextIo) != ArmSmmu4KSuccess) return -EIO;
     AppsSmmuLock guard;
     if (!guard.ready()) return -EBUSY;
-    static constexpr uint16_t streams[] = {0x4a0, 0x4a2};
-    const int picked = sm8550_apps_smmu_pick(&kIpaSmmuRouteIo, streams, 2, &dma.domain);
+    // Route SID 0x4a0 (ipa_smmu_ap) ONLY. Never route IPA uC stream 0x4a2
+    // into the AP context bank (matches QcomIpaSmmu.c on SM8550).
+    static constexpr uint16_t streams[] = {0x4a0};
+    const int picked = sm8550_apps_smmu_pick(&kIpaSmmuRouteIo, streams, 1, &dma.domain);
     if (picked) return picked;
     const unsigned spi = socrates_ipa_smmu_spi(dma.domain.bank);
     if (!spi) return -ENOTSUP;
 
-    // The stock ACTLR table has no override for either IPA stream.
     const uint32_t cb = (dma.domain.pages + dma.domain.bank) * 4096u;
+    gIpaFaultIntid = 32u + spi;
     __atomic_store_n(&gIpaFaultOffset, cb, __ATOMIC_RELEASE);
-    if (armcpu_spi_attach(32u + spi, false, ipaSmmuFault, nullptr, nullptr, nullptr)) {
+    if (armcpu_spi_attach(gIpaFaultIntid, false, ipaSmmuFault, nullptr, nullptr, nullptr)) {
         __atomic_store_n(&gIpaFaultOffset, 0, __ATOMIC_RELEASE);
         return -EBUSY;
     }
@@ -190,6 +202,11 @@ int ipaSubmitTables() {
     const int status = socrates_ipa_submit_tables(&kIpaGsiIo, &kIpaEndpointIo, gIpaDma.contexts,
         &gIpaDma.gsiLease, memory + gIpaDma.layout.rings[0].event, ipaInvalidateDma,
         gIpaDma.packetContext, &gIpaDma.tableRun);
+    if (status && !__atomic_load_n(&gIpaFaultStatus, __ATOMIC_RELAXED) && gIpaGsi.va) {
+        const auto &c = gIpaDma.contexts[0];
+        gIpaFaultFar = ((uint64_t)rd(gIpaGsi, c.channel_reg + 0x10u) << 32) | rd(gIpaGsi, c.event_reg + 0x10u);
+        gIpaFaultSyn = rd(gIpaGsi, 0x25240u);
+    }
     return status ? -status : 0;
 }
 
@@ -251,43 +268,44 @@ int ipaDmaRelease() {
     return 0;
 }
 
-int ipaDmaPrepare(bool reserved) {
+int ipaDmaPrepare(bool reserved, uint32_t statsPa = 0) {
     socrates_ipa_dma_layout(&gIpaDma.layout);
     uint64_t tablePa = 0, bufferPa = 0;
     uint64_t *pages = nullptr;
     if (reserved) {
         // mpssPrepare verified this exact reservation before either PAS or DMA.
-        // Keep the first 64 KiB for PAS 15. Only the payload is mapped to IPA.
-        constexpr unsigned offset = static_cast<unsigned>(SocratesMpssMetaSlot) + SocratesIpaDmaGranule;
+        // Keep the first 64 KiB for PAS 15, followed by 64 KiB (16 x 4K pages) for SMMU tables.
+        constexpr unsigned offset = static_cast<unsigned>(SocratesMpssMetaSlot) + SocratesIpaDmaTableBytes;
         const uint32_t size = gIpaDma.layout.mapped_bytes;
         if (!size || size > SocratesIpaLowBytes - offset) return -ERANGE;
         tablePa = SOCRATES_IPA_LOW_BASE + SocratesMpssMetaSlot;
         bufferPa = SOCRATES_IPA_LOW_BASE + offset;
-        if (!mapWindow(gIpaDma.low, tablePa, SocratesIpaDmaGranule + size, kIOMapCopybackCache))
+        if (!mapWindow(gIpaDma.low, tablePa, SocratesIpaDmaTableBytes + size, kIOMapCopybackCache))
             return -ENOMEM;
         auto *base = const_cast<uint8_t *>(gIpaDma.low.va);
         pages = reinterpret_cast<uint64_t *>(base);
-        gIpaDma.bytes = base + SocratesIpaDmaGranule;
+        gIpaDma.bytes = base + SocratesIpaDmaTableBytes;
+        bzero(pages, SocratesIpaDmaTableBytes);
         bzero(gIpaDma.bytes, size);
         cleanToPoc(gIpaDma.bytes, size);
     } else {
         gIpaDma.buffer = ipaDmaAllocate(gIpaDma.layout.mapped_bytes, bufferPa);
         if (!gIpaDma.buffer) return -ENOMEM;
         gIpaDma.bytes = static_cast<uint8_t *>(gIpaDma.buffer->getBytesNoCopy());
-        gIpaDma.table = ipaDmaAllocate(SocratesIpaDmaGranule, tablePa);
+        gIpaDma.table = ipaDmaAllocate(SocratesIpaDmaTableBytes, tablePa);
         if (!gIpaDma.table) {
             ipaDmaRelease();
             return -ENOMEM;
         }
         pages = static_cast<uint64_t *>(gIpaDma.table->getBytesNoCopy());
     }
-    const auto result = socrates_ipa_dma_tables(tablePa, bufferPa, pages, &gIpaDma.translation);
+    const auto result = socrates_ipa_dma_tables(tablePa, bufferPa, statsPa, pages, &gIpaDma.translation);
     if (result != ArmSmmu4KSuccess) {
         ipaDmaRelease();
         return -EINVAL;
     }
     gIpaDma.tableConfig = {32, 32, tablePa, SocratesIpaDmaBytes / 4096};
-    cleanToPoc(pages, SocratesIpaDmaGranule);
+    cleanToPoc(pages, SocratesIpaDmaTableBytes);
     return 0;
 }
 

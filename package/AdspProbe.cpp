@@ -71,7 +71,7 @@ constexpr uint32_t kItemGlinkDesc = 478, kItemGlinkTx = 479, kItemGlinkRx = 480,
 constexpr uint32_t kSpiIpcc = 229, kSpiRsc = 5;
 constexpr uint32_t kFatal = 1u << 0, kReady = 1u << 1, kHandover = 1u << 2;
 constexpr uint32_t kEvSmp2p = 1, kEvGlink = 2, kEvAop = 4, kEvRsc = 8, kEvSend = 16;
-constexpr unsigned kClients = 4, kQueue = 8;
+constexpr unsigned kClients = 5, kQueue = 32;
 
 struct Window {IOMemoryMap *map; volatile uint8_t *va;};
 bool mapWindow(Window &w, uint64_t base, uint64_t size, IOOptionBits cache = kIOMapInhibitCache) {
@@ -109,7 +109,7 @@ uint32_t gRscIrqBits;
 volatile uint32_t gPending, gRscDone;
 
 // ---- clients ----
-struct Message {uint32_t length; uint8_t data[SHENG_ADSP_MAX_MESSAGE];};
+struct Message {uint32_t length; uint8_t data[568u];};
 }  // namespace
 extern "C" {volatile int32_t native_adsp_audio[8];}
 struct ShengAdspChannel {
@@ -723,7 +723,7 @@ extern "C" ShengAdspChannel *sheng_adsp_channel(const char *name, uint32_t inten
 
 extern "C" int sheng_adsp_send(ShengAdspChannel *c, const void *data, uint32_t length) {
     if (!c || !data || !length) return -2;
-    if (length > SHENG_ADSP_MAX_MESSAGE) return -1;
+    if (length > sizeof(Message::data) || (length > SHENG_ADSP_MAX_MESSAGE && strcmp(c->name, "adsp_apps"))) return -1;
     IOLockLock(gClientLock);
     if (c->count == kQueue) {IOLockUnlock(gClientLock); return -1;}
     Message &m = c->queue[(c->head + c->count) % kQueue];

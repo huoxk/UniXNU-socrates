@@ -10,10 +10,16 @@ extern "C" {
 #endif
 
 enum {
+    SocratesIpaImemBase = 0x146a8000,
+    SocratesIpaImemBytes = 0x2000,
+    SocratesIpaSmemBase = 0x81d00000,
+    SocratesIpaSmemWindow = 0x200000,
+    SocratesIpaSmemStatsBytes = 0xb000,
     SocratesIpaDmaBase = 0x20000000,
     SocratesIpaDmaBytes = 0x400000,
     SocratesIpaDmaGranule = 0x4000,
-    SocratesIpaDmaTablePages = SocratesIpaDmaGranule / 4096,
+    SocratesIpaDmaTableBytes = 4 * SocratesIpaDmaGranule,
+    SocratesIpaDmaTablePages = SocratesIpaDmaTableBytes / 4096,
     SocratesIpaGsiElementBytes = 16,
     SocratesIpaGsiChannels = 4,
 };
@@ -34,9 +40,10 @@ typedef struct {
  * All addresses are offsets in a dedicated DMA allocation. */
 void socrates_ipa_dma_layout(SocratesIpaDmaLayout *layout);
 
-/* Builds inactive, non-executable 4 KiB translations for a contiguous
- * 16 KiB-aligned DMA allocation. The caller owns both physical allocations. */
-ArmSmmu4KStatus socrates_ipa_dma_tables(uint64_t pool_phys, uint64_t data_phys,
+/* Builds inactive, non-executable 4 KiB translations for SID 0x4a0 (ipa_smmu_ap):
+ * stock OCIMEM additional-mapping (0x146a8000 + 0x2000), the contiguous 16 KiB-aligned
+ * DMA allocation at 0x20000000, and optional SMEM item 497 (stats_pa, 0xb000 bytes). */
+ArmSmmu4KStatus socrates_ipa_dma_tables(uint64_t pool_phys, uint64_t data_phys, uint32_t stats_pa,
                                       uint64_t *tables, ArmSmmu4KResult *result);
 
 /* Translate a hardware transfer pointer into a slot. A foreign or
@@ -158,6 +165,9 @@ typedef struct {
     uint16_t transaction, error, other;
     uint8_t peer_seen;
     uint8_t sent, modem_ready, uc_ready, indicated, failed;
+    uint32_t filter_rules[64];
+    uint8_t filter_count, filter_pending, filter_sent, filter_acked;
+    uint16_t filter_error;
 } SocratesIpaQmi;
 int socrates_ipa_qmi_attach(SocratesIpaQmi *, QcomQrtr *, const uint32_t *session);
 void socrates_ipa_qmi_receive(void *, QcomQrtr *, uint32_t, uint32_t, uint32_t, const uint8_t *, uint32_t);

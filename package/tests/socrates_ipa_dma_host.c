@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include "../SocratesIpaDma.h"
 
-static uint64_t tables[SocratesIpaDmaGranule / sizeof(uint64_t)];
+static uint64_t tables[SocratesIpaDmaTableBytes / sizeof(uint64_t)];
 static const uint64_t table_base = 0x90000000, data_base = 0x92000000;
 static const uint64_t phys_mask = UINT64_C(0x0000fffffffff000);
 
@@ -462,7 +462,7 @@ int main(void)
     assert(plan[0].channel_reg == 0x14600 && plan[0].event_reg == 0x1c480);
     assert(plan[0].channel_config == 0x10000082 && plan[0].channel_length == 0x09000400);
     assert(plan[0].event_config == 0x10000082 && plan[0].event_length == 1024);
-    assert(plan[0].channel_qos == 0x0100000f && plan[0].channel_scratch2 == 0x01300000);
+    assert(plan[0].channel_qos == 0x0100040f && plan[0].channel_scratch2 == 0x01300000);
     assert(plan[1].event_reg == 0x1c880 && plan[1].channel_config == 0x10000002);
     assert(plan[3].event_iova == SocratesIpaDmaBase + layout.rings[3].event);
     assert(socrates_ipa_gsi_plan(&layout, 32, 31, 1u << 11, 0, plan) == SocratesIpaPlanBusy);
@@ -478,8 +478,12 @@ int main(void)
     check_rx(&layout, plan, 3);
     check_tx(&layout, plan);
     ArmSmmu4KResult result;
-    assert(socrates_ipa_dma_tables(table_base, data_base, tables, &result) == ArmSmmu4KSuccess);
-    assert(result.leaf_pages == layout.mapped_bytes / 4096);
+    const uint32_t stats_pa = 0x81d01030u;
+    assert(socrates_ipa_dma_tables(table_base, data_base, 0, tables, &result) == ArmSmmu4KSuccess);
+    assert(result.leaf_pages == (layout.mapped_bytes + SocratesIpaImemBytes) / 4096);
+    assert((lookup(SocratesIpaImemBase, &result) & phys_mask) == SocratesIpaImemBase);
+    assert((lookup(SocratesIpaImemBase + 4096, &result) & phys_mask) == SocratesIpaImemBase + 4096);
+    assert(!lookup(SocratesIpaImemBase - 4096, &result) && !lookup(SocratesIpaImemBase + SocratesIpaImemBytes, &result));
     assert(!lookup(SocratesIpaDmaBase - 4096, &result));
     assert(!lookup(SocratesIpaDmaBase + layout.mapped_bytes, &result));
     for (uint32_t at = 0; at < layout.mapped_bytes; at += 4096) {
@@ -487,8 +491,14 @@ int main(void)
         assert((leaf & phys_mask) == data_base + at);
         assert((leaf >> 53 & 3) == 3);
     }
-    assert(socrates_ipa_dma_tables(table_base, table_base, tables, &result) == ArmSmmu4KOverlap);
-    assert(socrates_ipa_dma_tables(table_base, data_base + 4096, tables, &result) == ArmSmmu4KBadRange);
-    assert(socrates_ipa_dma_tables(table_base, 0x100000000, tables, &result) == ArmSmmu4KBadRange);
+    assert(socrates_ipa_dma_tables(table_base, data_base, stats_pa, tables, &result) == ArmSmmu4KSuccess);
+    assert((lookup(0x81d01000u, &result) & phys_mask) == 0x81d01000u);
+    assert((lookup(0x81d0c000u, &result) & phys_mask) == 0x81d0c000u);
+    assert(!lookup(0x81d00000u, &result) && !lookup(0x81d0d000u, &result));
+    assert(socrates_ipa_dma_tables(table_base, data_base, 0x81cffff8u, tables, &result) == ArmSmmu4KBadRange);
+    assert(socrates_ipa_dma_tables(table_base, data_base, 0x81d01001u, tables, &result) == ArmSmmu4KBadRange);
+    assert(socrates_ipa_dma_tables(table_base, table_base, 0, tables, &result) == ArmSmmu4KOverlap);
+    assert(socrates_ipa_dma_tables(table_base, data_base + 4096, 0, tables, &result) == ArmSmmu4KBadRange);
+    assert(socrates_ipa_dma_tables(table_base, 0x100000000, 0, tables, &result) == ArmSmmu4KBadRange);
     puts("PASS Socrates IPA DMA, GSI commands and RX ring completion and recycle");
 }

@@ -378,7 +378,10 @@ extern volatile uint32_t socrates_mpss_trial[8] __attribute__((weak_import));
 extern volatile uint32_t socrates_mpss_sim[10] __attribute__((weak_import));
 extern volatile uint32_t socrates_mpss_trace[12] __attribute__((weak_import));
 extern volatile int32_t socrates_mpss_dsm_status __attribute__((weak_import));
-extern volatile uint32_t socrates_mpss_ipa_qmi[11] __attribute__((weak_import));
+extern volatile uint32_t socrates_mpss_ipa_qmi[14] __attribute__((weak_import));
+extern volatile uint64_t socrates_mpss_smmu_fault[3] __attribute__((weak_import));
+extern volatile uint32_t socrates_mpss_host_svc[11] __attribute__((weak_import));
+extern volatile char socrates_mpss_tftp_log[208] __attribute__((weak_import));
 extern volatile int32_t socrates_mpss_ipa_stats[23] __attribute__((weak_import));
 extern volatile uint32_t socrates_mpss_log_ready[7] __attribute__((weak_import));
 extern volatile char socrates_mpss_log_rows[7][208] __attribute__((weak_import));
@@ -2348,10 +2351,10 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     at = put(out, at, cap, row, sizeof row);
   }
   if (&socrates_mpss_ipa_qmi && socrates_mpss_ipa_qmi[0]) {
-    char row[128];
+    char row[144];
     const volatile uint32_t *v = socrates_mpss_ipa_qmi;
-    snprintf(row, sizeof row, "[mpss-ipa] peer=%u reg=%u init=%u ack=%u uc=%u ind=%u fail=%u err=%u other=%x smem=%d",
-             v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], (int)v[10]);
+    snprintf(row, sizeof row, "[mpss-ipa] peer=%u reg=%u init=%u ack=%u uc=%u ind=%u fail=%u err=%u other=%x smem=%d filt=%u/%u/%u",
+             v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], (int)v[10], v[11], v[12], v[13]);
     at = put(out, at, cap, row, sizeof row);
   }
   if (&socrates_mpss_ipa_stats && (socrates_mpss_ipa_stats[0] || socrates_mpss_ipa_stats[4])) {
@@ -2364,12 +2367,31 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     at = put(out, at, cap, row, sizeof row);
   }
   if (&socrates_mpss_ipa_stats && socrates_mpss_ipa_stats[10]) {
-    char row[128];
-    snprintf(row, sizeof row, "[ipa smmu] rc=%d bank=%d fsr=%x rings=%d endpoints=%d global=%d tables=%d submit=%d", socrates_mpss_ipa_stats[10],
-             socrates_mpss_ipa_stats[11], (unsigned)socrates_mpss_ipa_stats[12], socrates_mpss_ipa_stats[13],
-             socrates_mpss_ipa_stats[14], socrates_mpss_ipa_stats[15], socrates_mpss_ipa_stats[16],
-             socrates_mpss_ipa_stats[17]);
+    char row[176];
+    const unsigned long long far = &socrates_mpss_smmu_fault ? (unsigned long long)socrates_mpss_smmu_fault[0] : 0ULL;
+    const unsigned syn = &socrates_mpss_smmu_fault ? (unsigned)socrates_mpss_smmu_fault[1] : 0u;
+    const unsigned gfsr = &socrates_mpss_smmu_fault ? (unsigned)(socrates_mpss_smmu_fault[2] & 0xffffffffu) : 0u;
+    const unsigned gsyn = &socrates_mpss_smmu_fault ? (unsigned)(socrates_mpss_smmu_fault[2] >> 32) : 0u;
+    snprintf(row, sizeof row,
+             "[ipa smmu] rc=%d bank=%d fsr=%x far=%llx syn=%x gfsr=%x/%x rings=%d endpoints=%d global=%d tables=%d submit=%d",
+             socrates_mpss_ipa_stats[10], socrates_mpss_ipa_stats[11], (unsigned)socrates_mpss_ipa_stats[12],
+             far, syn, gfsr, gsyn, socrates_mpss_ipa_stats[13], socrates_mpss_ipa_stats[14],
+             socrates_mpss_ipa_stats[15], socrates_mpss_ipa_stats[16], socrates_mpss_ipa_stats[17]);
     at = put(out, at, cap, row, sizeof row);
+  }
+  if (&socrates_mpss_host_svc && (socrates_mpss_host_svc[0] || socrates_mpss_host_svc[2] || socrates_mpss_host_svc[3])) {
+    char row[160];
+    snprintf(row, sizeof row, "[mpss-svc] loc=%u/%u tftp=%u/%u/%u/%u res=%u miss=%x dhms=%u/%u ssreq=%u",
+             socrates_mpss_host_svc[0], socrates_mpss_host_svc[1], socrates_mpss_host_svc[2],
+             socrates_mpss_host_svc[3], socrates_mpss_host_svc[4], socrates_mpss_host_svc[5],
+             socrates_mpss_host_svc[6], socrates_mpss_host_svc[7], socrates_mpss_host_svc[8],
+             socrates_mpss_host_svc[9], socrates_mpss_host_svc[10]);
+    at = put(out, at, cap, row, sizeof row);
+    if (&socrates_mpss_tftp_log && socrates_mpss_tftp_log[0]) {
+      char trow[224];
+      snprintf(trow, sizeof trow, "[mpss-tftp] %.200s", (const char *)socrates_mpss_tftp_log);
+      at = put(out, at, cap, trow, sizeof trow);
+    }
   }
   if (&socrates_mpss_ipa_stats && socrates_mpss_ipa_stats[18]) {
     char row[96];
