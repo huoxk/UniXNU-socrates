@@ -213,7 +213,8 @@ configuration = ["wifi=5 wifi-aj=0，PMIC reg 0x45=3，kRails 电压（smpg5=100
 procedure = ["按仓库 README 整理板级输入，保留 WCN7850 电源轨与 PCIe0 PHY 适配。"]
 findings = ["USB 编译和源码哈希记录统一使用 package/QcomDwc3.cpp。复用 ABL 留下的 SID 0x40 映射并选择 USB 2.0 UTMI。共享子模块提供 PHY 和 UCSI 头文件，构建记录跟随实际的 iPhone USB ABI 文件。",
   "日常开发版已确认蓝牙可用。蓝牙检查使用 Socrates 设备树和独立的旧版种子记录。Wi-Fi 事件测试使用主仓库共享补丁。",
-  "工作区实机已可正常开启 Wi-Fi 并扫描到周围网络；本仓库整理后尚未重新构建验证关联与吞吐。"]
+  "工作区实机已可正常开启 Wi-Fi 并扫描到周围网络；本仓库整理后尚未重新构建验证关联与吞吐。",
+  "E16OC/E16OE 实机验证：QcomDwc3.cpp 启动时由 /chosen/chip-id 与 unique-chip-id 动态生成 24 位十六进制 UDID 写入 IOPlatformSerialNumber 与 serialNumber，修复 Mac usbmuxd 信任配对 EINVAL；QcomUcsi.h 与 cableChanged() 修复单次 UCSI 命令超时后永久进入 kUcsiFailed 的问题。"]
 completion = ["从本仓库干净构建并分别验证 Wi-Fi 连接与蓝牙。"]
 limits = ["本仓库整理后尚未重新构建或实测。"]
 next_action = ["完整构建后核对 USB 源码哈希，实机验证 Mac 首次识别和拔插重连。分别验证 Wi-Fi 连接与蓝牙。"]
@@ -262,12 +263,13 @@ result = "E16G 历史实机已确认播放与录音。整理后的标准打包�
 id = "power"
 status = "planned"
 components = []
-paths = ["board.toml"]
+paths = ["board.toml", "package/ShengBattery.cpp"]
 inputs = ["Redmi K60 Pro（socrates）板级配置。"]
 configuration = ["board.toml"]
 procedure = ["按仓库 README 整理板级输入。"]
 findings = ["配置启用 adsp=2、battery=1 和 backlight=1。",
-  "保留已有板级配置，电源适配结果待重新归档。"]
+  "保留已有板级配置，电源适配结果待重新归档。",
+  "E16OD/E16OE 实机验证：ShengBattery.cpp 将默认 USB SDP 输入限流提升至 1500 mA（支持 Mac Type-C 6 W 边连边充），并在 socrates 上回退至 ADSP 真实电池温度与 JEITA 保护（解除 sheng ADC5 虚拟温度误锁 300 mA，MiPPS 墙充实测 35 W+ 正常激活）。"]
 completion = ["分别记录按键、电量和休眠实测。"]
 limits = ["本仓库整理后尚未重新构建或实测。"]
 next_action = ["分别记录按键、电量和休眠实测。"]

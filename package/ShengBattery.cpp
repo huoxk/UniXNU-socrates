@@ -695,6 +695,7 @@ public:
         PE_parse_boot_argn(kArgThermalBypass, &thermalBypass, sizeof thermalBypass);
         thermalBypassEnabled = thermalBypass != 0;
         sheng_charge_auth_init(&auth, chargeAuthEnabled ? &kChargeCrypto : nullptr);
+        bm.sdp_limit_ua = 1500000u;
         uint32_t ma = 0;
         if (PE_parse_boot_argn("usb-sdp-ma", &ma, sizeof ma)) bm.sdp_limit_ua = ma > 3000 ? 3000000u : ma * 1000u;
         sdpLimit = bm.sdp_limit_ua;

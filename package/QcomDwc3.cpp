@@ -18,6 +18,7 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IODeviceTreeSupport.h>
 extern "C" {
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
 int armcpu_spi_mask(uint32_t, bool);
@@ -680,7 +681,7 @@ void wantRole(int role) {
 // charger firmware's online value until then, or if UCSI does not come up.
 void cableChanged() {
     int role = gVbusOn > 0 ? kRoleDevice : kRoleNone;
-    if (gUcsi.status_valid) {
+    if (gUcsi.status_valid && gUcsi.state != kUcsiFailed) {
         role = kRoleNone;
         if (gUcsi.connected && gUcsi.usb) {
             if (gUcsi.partner == kUcsiPartnerDfp) role = kRoleDevice;
@@ -944,6 +945,29 @@ extern "C" void qcom_dwc3_diag(bool cycle) {
         IOSleep(5);
     }
 }
+static void ensureUsbUdidSerial(IOService *platform, IOService *nub, IOService *controller) {
+    static char udid24[32];
+    if (!udid24[0]) {
+        IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+        if (chosen) {
+            OSData *cid = OSDynamicCast(OSData, chosen->getProperty("chip-id"));
+            OSData *ecid = OSDynamicCast(OSData, chosen->getProperty("unique-chip-id"));
+            if (cid && cid->getLength() >= 4 && ecid && ecid->getLength() >= 8) {
+                uint32_t c = 0;
+                uint64_t e = 0;
+                memcpy(&c, cid->getBytesNoCopy(), 4);
+                memcpy(&e, ecid->getBytesNoCopy(), 8);
+                snprintf(udid24, sizeof udid24, "%08X%016llX", c, (unsigned long long)e);
+            }
+            chosen->release();
+        }
+    }
+    if (!udid24[0]) return;
+    if (platform && !platform->getProperty("IOPlatformSerialNumber"))
+        platform->setProperty("IOPlatformSerialNumber", udid24);
+    if (nub) nub->setProperty("serialNumber", udid24);
+    if (controller) controller->setProperty("serialNumber", udid24);
+}
 extern "C" void qcom_dwc3_publish(void) {
     do {
         OSData *zero = OSData::withBytes("\0\0\0\0", 1);
@@ -956,6 +980,7 @@ extern "C" void qcom_dwc3_publish(void) {
         nub->setName("usb-drd0");
         nub->setProperty("bus-number", zero);
         nub->setProperty("configuration-string", (void *)"standardMuxOnly", 16);
+        ensureUsbUdidSerial(platform, nub, nullptr);
         // snps,dis-u1-entry-quirk, snps,dis-u2-entry-quirk.
         nub->setProperty("u1-init-disable", true);
         nub->setProperty("u2-init-disable", true);
@@ -965,6 +990,7 @@ extern "C" void qcom_dwc3_publish(void) {
         stage(10);
         QcomDwc3Xdci *controller = OSTypeAlloc(QcomDwc3Xdci);
         if (!controller || !controller->init()) {stage(-14); break;}
+        ensureUsbUdidSerial(platform, nullptr, controller);
         if (!controller->attach(nub)) {stage(-15); break;}
         const bool started = controller->start(nub);
         native_usb_stats[19] = started;
