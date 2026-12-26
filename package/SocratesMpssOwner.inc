@@ -26,11 +26,14 @@ volatile char socrates_mpss_tftp_log[208];
 extern volatile uint32_t socrates_mpss_bb[8] __attribute__((weak_import));
 extern volatile int32_t native_ipa_init[20] __attribute__((weak_import));
 extern volatile int32_t native_ipa_complete[20] __attribute__((weak_import));
+extern volatile uint32_t native_xigua_wan[32] __attribute__((weak_import));
 int coachz_baseband_enabled(void) __attribute__((weak_import));
 void coachz_baseband_configure(void (*)(uint32_t, uint32_t, uint32_t, const void *, uint32_t),
                                void (*)(uint32_t)) __attribute__((weak_import));
 void coachz_baseband_new_server(uint32_t, uint32_t, uint32_t, uint32_t) __attribute__((weak_import));
 void coachz_baseband_del_server(uint32_t, uint32_t, uint32_t) __attribute__((weak_import));
+void socrates_bb_deliver_ip(uint32_t, const uint8_t *, uint32_t, uint32_t) __attribute__((weak_import));
+void socrates_cellular_service_start(void) __attribute__((weak_import));
 int coachz_baseband_qrtr(uint32_t, uint32_t, uint32_t, const void *, uint32_t) __attribute__((weak_import));
 void socrates_radio_sample(unsigned, const SocratesMpssQuery *, const uint8_t *, uint32_t) __attribute__((weak_import));
 void socrates_cc_snapshot(void) __attribute__((weak_import));
@@ -94,8 +97,13 @@ void mpssEnsureBasebandBridge() {
     // coachz_baseband.o is linked with its __mod_init_func intact.
     // XNU has already constructed and registered these classes at boot.
     if (&native_ipa_init) { native_ipa_init[0] = 5; native_ipa_init[17] = 1; }
-    if (&native_ipa_complete) { native_ipa_complete[17] = 1; }
+    if (&native_ipa_complete) { native_ipa_complete[0] = 1; native_ipa_complete[17] = 1; }
+    if (&native_xigua_wan && socrates_mpss_ipa_stats[18] == 1) {
+        native_xigua_wan[1] = 5u; native_xigua_wan[2] = 0u; native_xigua_wan[3] = 18u;
+        native_xigua_wan[7] = 2u; native_xigua_wan[8] = 2u;
+    }
     coachz_baseband_configure(mpssBbSend, mpssBbDelClient);
+    if (&socrates_cellular_service_start) socrates_cellular_service_start();
     gMpssBbConfigured = true;
     if (&socrates_mpss_bb) socrates_mpss_bb[1] = 1u;
     if (&xigua_baseband_control_context) xigua_baseband_control_context(1ull, 1u, 0ull);
@@ -932,11 +940,16 @@ int mpssStartIpaFirmware() {
                             if (!tableRc && !(gMpss->ipa_in & SocratesMpssIpaSetupReady)) {
                                 tableRc = ipaSubmitTables();
                                 socrates_mpss_ipa_stats[17] = tableRc ? tableRc : 1;
-                                if (!tableRc && !gMpssCold) {
+                                if (!tableRc) {
                                     tableRc = ipaStartRx(1);
                                     if (!tableRc) tableRc = ipaStartRx(3);
                                     if (!tableRc) tableRc = ipaStartTx();
                                     socrates_mpss_ipa_stats[18] = tableRc ? tableRc : 1;
+                                    if (!tableRc && &native_xigua_wan) {
+                                        native_xigua_wan[1] = 5u; native_xigua_wan[2] = 0u;
+                                        native_xigua_wan[3] = 18u; native_xigua_wan[7] = 2u;
+                                        native_xigua_wan[8] = 2u;
+                                    }
                                 }
                             }
                         }
@@ -1221,8 +1234,13 @@ void pollSocratesMpss() {
         const auto receive = [](void *cookie, const uint8_t *data, unsigned bytes) {
             auto &counts = *static_cast<WanCounts *>(cookie);
             ++counts.buffers;
-            const auto packet = [](void *arg, uint8_t, const uint8_t *, unsigned) {
+            const auto packet = [](void *arg, uint8_t mux, const uint8_t *ip, unsigned len) {
                 ++static_cast<WanCounts *>(arg)->packets;
+                if (ip && len >= 20u) {
+                    const uint32_t ver = ip[0] >> 4;
+                    if ((ver == 4u || ver == 6u) && &socrates_bb_deliver_ip)
+                        socrates_bb_deliver_ip(mux, ip, len, ver);
+                }
             };
             if (socrates_ipa_qmap_receive(data, bytes, packet, cookie) < 0) ++counts.malformed;
         };

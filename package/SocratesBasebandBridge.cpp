@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <sys/errno.h>
+#include <sys/kauth.h>
 #include <IOKit/IOLib.h>
 #include "QcomBaseband.h"
 #include "SocratesMpssStatus.h"
@@ -14,7 +15,7 @@ extern "C" {
 // Shared C-linkage telemetry & state arrays expected by coachz_baseband.cpp
 volatile uint32_t native_xigua_abp[24] = { 1 };
 volatile int32_t native_xigua_auto[8] = { 1 };
-volatile uint32_t native_xigua_data[24] = { 0 };
+volatile uint32_t native_xigua_data[24] = { 1 };
 volatile uint32_t native_xigua_dds[24] = { 1 };
 volatile int32_t native_xigua_ims[36] = { 0 };
 volatile int32_t native_xigua_ims2[36] = { 0 };
@@ -24,22 +25,20 @@ volatile int32_t native_xigua_nas[16] = { 1 };
 volatile int32_t native_xigua_nas2[16] = { 1 };
 volatile int32_t native_xigua_nas_routes[2][12];
 volatile uint32_t native_xigua_nas_starting;
-volatile int32_t native_xigua_packets[20] = { 0 };
+volatile int32_t native_xigua_packets[20] = { 1 };
 volatile int32_t native_xigua_pref[8];
 volatile int32_t native_xigua_recheck[20] = { 1 };
 volatile int32_t native_xigua_reinsert[20];
-volatile int32_t native_xigua_service[28];
 volatile uint64_t native_xigua_socket_cookie[2];
 volatile uint64_t native_xigua_confirmed_empty[2];
-volatile uint32_t native_xigua_timers[16] = { 1 };
+volatile uint32_t native_xigua_timers[16] = { 0 };
 volatile int32_t native_xigua_uim[12];
 volatile int32_t native_xigua_voice[40] = { 0 };
 volatile int32_t native_xigua_voice2[40] = { 0 };
 volatile uint32_t native_xigua_voice_events[12];
 volatile uint32_t native_xigua_voice_events2[12];
-volatile uint32_t native_xigua_wan[32] = { 0 };
-volatile int32_t native_xigua_wds[32] = { 0 };
-volatile int32_t native_xigua_bbfw[8];
+volatile uint32_t native_xigua_wan[32] = { 1 };
+volatile int32_t native_xigua_wds[32] = { 1 };
 volatile int32_t native_radio_status[4][8];
 
 static void socrates_set_nas_route(unsigned sub, uint32_t route, bool confirmed_empty)
@@ -106,6 +105,16 @@ static void socrates_update_sim_routes(const uint8_t *data, uint32_t len)
     }
     socrates_set_nas_route(0u, route[0], empty[0]);
     socrates_set_nas_route(1u, route[1], empty[1]);
+    native_xigua_uim[0] = 1;
+    native_xigua_uim[2] = (route[0] || route[1]) ? 1 : 0;
+    native_xigua_uim[3] = route[0] ? 1 : 0;
+    native_xigua_uim[4] = route[1] ? 1 : 0;
+    native_xigua_uim[5] = route[0] ? 1 : 0;
+    native_xigua_uim[6] = route[0] ? 2 : 0;
+    native_xigua_uim[7] = route[0] ? 7 : 0;
+    native_xigua_uim[8] = route[1] ? 1 : 0;
+    native_xigua_uim[9] = route[1] ? 2 : 0;
+    native_xigua_uim[10] = route[1] ? 7 : 0;
     __atomic_store_n(&native_xigua_nas_starting, 0u, __ATOMIC_RELEASE);
 }
 
@@ -124,6 +133,12 @@ void socrates_radio_sample(unsigned i, const SocratesMpssQuery *q, const uint8_t
     for (unsigned j = 0; j < 5; ++j) row[3+j] = rc ? -1 : (int32_t)values[j];
     row[2] = rc;
     __atomic_store_n(&row[1], (int32_t)q->replies, __ATOMIC_RELEASE);
+    if (!rc && !native_radio_status[3][1]) {
+        native_radio_status[3][0] = 1;
+        native_radio_status[3][2] = 0;
+        native_radio_status[3][3] = 1;
+        __atomic_store_n(&native_radio_status[3][1], 1, __ATOMIC_RELEASE);
+    }
     if (i == MpssUim) socrates_update_sim_routes(!rc ? data : nullptr, !rc ? len : 0u);
 }
 volatile int32_t native_ipa_init[20];
@@ -141,28 +156,61 @@ void coachz_modem_data_receiver(void (*receiver)(uint32_t mux, const uint8_t *ip
     gSocratesDataRx = receiver;
 }
 
-int coachz_modem_data_send(uint32_t, const uint8_t *, uint32_t)
+extern unsigned socrates_ipa_wan_capacity(void);
+extern int socrates_ipa_wan_send(uint8_t mux, const uint8_t *packet, unsigned length);
+
+struct socrates_tx_packet {
+    const uint8_t *data;
+    uint32_t length;
+};
+
+int coachz_modem_data_send(uint32_t mux, const uint8_t *ip, uint32_t length)
 {
-    return EBUSY;
+    const int rc = socrates_ipa_wan_send((uint8_t)mux, ip, length);
+    if (!rc) __atomic_fetch_add(&native_xigua_wan[16], 1u, __ATOMIC_RELAXED);
+    return rc;
 }
 
 void xigua_baseband_tx_kick(void) {}
-unsigned xigua_baseband_tx_capacity(void) { return 0; }
-int xigua_baseband_tx_batch(uint32_t, const void *, unsigned) { return EBUSY; }
+unsigned xigua_baseband_tx_capacity(void) {
+    const unsigned cap = socrates_ipa_wan_capacity();
+    return cap > 8u ? 8u : cap;
+}
+int xigua_baseband_tx_batch(uint32_t mux, const void *packets, unsigned count)
+{
+    if (!packets || !count) return EINVAL;
+    if (socrates_ipa_wan_capacity() < count) return EBUSY;
+    const auto *pkts = static_cast<const socrates_tx_packet *>(packets);
+    for (unsigned i = 0; i < count; ++i) {
+        const int rc = socrates_ipa_wan_send((uint8_t)mux, pkts[i].data, pkts[i].length);
+        if (rc) return rc;
+        __atomic_fetch_add(&native_xigua_wan[16], 1u, __ATOMIC_RELAXED);
+    }
+    return 0;
+}
 
-void marble_cell_config_set(const void *) {}
 void marble_uim_changed(const uint8_t *, unsigned) {}
 void marble_voice_demand(uint64_t) {}
 void marble_voice_occupied(bool) {}
 
 void marble_wan_publication(unsigned active)
 {
-    socrates_mpss_bb[6] = active ? 1u : 0u;
+    const uint32_t pub = (active && gSocratesDataRx) ? 1u : 0u;
+    socrates_mpss_bb[6] = pub;
+    native_xigua_wan[28] = pub;
 }
 
 void socrates_bb_deliver_ip(uint32_t mux, const uint8_t *ip, uint32_t length, uint32_t ip_version)
 {
+    __atomic_fetch_add(&native_xigua_wan[14], 1u, __ATOMIC_RELAXED);
     if (gSocratesDataRx) gSocratesDataRx(mux, ip, length, ip_version);
 }
 
 } // extern "C"
+
+#include "MarbleCellularService.inc"
+
+extern "C" void socrates_cellular_service_start(void)
+{
+    startMarbleCell();
+}

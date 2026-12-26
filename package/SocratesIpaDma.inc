@@ -224,16 +224,48 @@ int ipaPollRx(unsigned index, SocratesIpaReceive receive, void *cookie) {
     return status ? -status : 0;
 }
 
+extern "C" volatile int32_t socrates_mpss_ipa_stats[23];
+static IOLock *gIpaTxLock;
+
 int ipaStartTx() {
+    if (!gIpaTxLock) gIpaTxLock = IOLockAlloc();
+    if (!gIpaTxLock) return -ENOMEM;
     const int status = socrates_ipa_tx_start(&kIpaGsiIo, &gIpaDma.contexts[2], &gIpaDma.gsiLease, &gIpaDma.tx);
     return status ? -status : 0;
 }
 
 int ipaPollTx() {
+    if (!gIpaTxLock) return 0;
+    IOLockLock(gIpaTxLock);
     const auto *memory = static_cast<const uint8_t *>(gIpaDma.bytes);
     const int status = socrates_ipa_tx_poll(&kIpaGsiIo, &gIpaDma.layout.rings[2], &gIpaDma.contexts[2],
         memory, ipaInvalidateDma, &gIpaDma.tx);
+    IOLockUnlock(gIpaTxLock);
     return status ? -status : 0;
+}
+
+extern "C" unsigned socrates_ipa_wan_capacity(void) {
+    if (!gIpaTxLock || __atomic_load_n(&socrates_mpss_ipa_stats[18], __ATOMIC_ACQUIRE) != 1)
+        return 0u;
+    IOLockLock(gIpaTxLock);
+    const unsigned cap = gIpaDma.layout.rings[2].entries;
+    const unsigned used = cap ? ((gIpaDma.tx.producer + cap - gIpaDma.tx.consumer) % cap) : 0u;
+    const unsigned avail = (cap > 1u && used < cap - 1u) ? (cap - 1u - used) : 0u;
+    IOLockUnlock(gIpaTxLock);
+    return avail;
+}
+
+extern "C" int socrates_ipa_wan_send(uint8_t mux, const uint8_t *packet, unsigned length) {
+    if (!gIpaTxLock || __atomic_load_n(&socrates_mpss_ipa_stats[18], __ATOMIC_ACQUIRE) != 1 ||
+        !gIpaDma.bytes || !packet || !length)
+        return EBUSY;
+    IOLockLock(gIpaTxLock);
+    auto *memory = static_cast<uint8_t *>(gIpaDma.bytes);
+    const int status = socrates_ipa_tx_send(&kIpaGsiIo, &gIpaDma.layout.rings[2], &gIpaDma.contexts[2],
+        memory, cleanToPoc, &gIpaDma.tx, mux, packet, length);
+    IOLockUnlock(gIpaTxLock);
+    if (status == SocratesGsiOk) return 0;
+    return status == SocratesGsiBusy ? EBUSY : EIO;
 }
 
 int ipaDmaRelease() {

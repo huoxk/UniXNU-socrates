@@ -289,7 +289,7 @@ enum {
     IpaForceClose = 1u << 24,
     IpaAggregationFields = 0x1cfff7ff,
     IpaInlineChecksum = 1u << 1,
-    IpaQmapHeader = 8u | (1u << 6),
+    IpaQmapHeader = 4u | (1u << 6),
     IpaGenericAggregation = 1u | (4u << 2) | (6u << 5) | (5u << 12),
 };
 
@@ -310,13 +310,13 @@ static const IpaEndpointRegister ipa_endpoint_registers[] = {
     {IpaLanRx, 0x38, 7, 0},
     {IpaLanRx, 0x40, 0x3ff, 1},
 
-    {IpaWanRx, 0x08, 0x37f, IpaInlineChecksum},
+    {IpaWanRx, 0x08, 0x37f, 0},
     {IpaWanRx, 0x10, 0xfbffffff, IpaQmapHeader | (1u << 7) | (1u << 19) | (2u << 20)},
     {IpaWanRx, 0x14, 0xff7f3fff, (1u << 0) | (1u << 1) | (1u << 3)},
     {IpaWanRx, 0x18, UINT32_MAX, 0xff000000},
-    {IpaWanRx, IpaAggregation, IpaAggregationFields, IpaGenericAggregation | (1u << 23)},
+    {IpaWanRx, IpaAggregation, IpaAggregationFields, 0},
     {IpaWanRx, 0x2c, 1, 0},
-    {IpaWanRx, 0x38, 7, 1},
+    {IpaWanRx, 0x38, 7, 0},
     {IpaWanRx, 0x40, 0x3ff, 0},
 
     {IpaCommandTx, 0x08, 0x37f, 0},
@@ -330,7 +330,7 @@ static const IpaEndpointRegister ipa_endpoint_registers[] = {
     {IpaCommandTx, 0x3c, 0xff, 0},
     {IpaCommandTx, 0x40, 0x3ff, 0},
 
-    {IpaWanTx, 0x08, 0x37f, IpaInlineChecksum | (1u << 3)},
+    {IpaWanTx, 0x08, 0x37f, 0},
     {IpaWanTx, 0x0c, 3, 0},
     {IpaWanTx, 0x10, 0xfbffffff, IpaQmapHeader},
     {IpaWanTx, 0x14, 0xff7f3fff, 1},
@@ -339,7 +339,7 @@ static const IpaEndpointRegister ipa_endpoint_registers[] = {
     {IpaWanTx, 0x34, 0xffff7fff, 0},
     {IpaWanTx, 0x38, 7, 0},
     {IpaWanTx, 0x3c, 0xff, 4},
-    {IpaWanTx, 0x40, 0x3ff, 1u | (IpaModemRx << 1)},
+    {IpaWanTx, 0x40, 0x3ff, 0},
 };
 _Static_assert(sizeof ipa_endpoint_registers / sizeof ipa_endpoint_registers[0] ==
                SocratesIpaEndpointRegisters, "IPA endpoint snapshot size");
@@ -863,19 +863,18 @@ int socrates_ipa_tx_send(const SocratesGsiIo *io, const SocratesIpaGsiRing *ring
     if (gsi_state(io, context->channel_reg) != GsiStarted) return SocratesGsiReadback;
     const unsigned next = (tx->producer + 1) % ring->entries;
     if (next == tx->consumer) return SocratesGsiBusy;
-    if (!packet || length > ring->stride - (unsigned)QmapV5HeaderBytes ||
+    if (!packet || length > ring->stride - (unsigned)QmapHeaderBytes ||
         !ipa_ip_length_valid(packet, length)) return SocratesGsiReadback;
 
     const unsigned bytes = SocratesIpaGsiElementBytes;
     const unsigned offset = ring->payload + tx->producer * ring->stride;
     uint8_t *frame = dma + offset;
-    frame[0] = QmapNextHeader;
+    frame[0] = 0;
     frame[1] = mux;
     frame[2] = (uint8_t)(length >> 8);
     frame[3] = (uint8_t)length;
-    ipa_put_le(frame + QmapHeaderBytes, QmapChecksumHeader, 4);
-    for (unsigned i = 0; i < length; ++i) frame[QmapV5HeaderBytes + i] = packet[i];
-    const unsigned frame_bytes = QmapV5HeaderBytes + length;
+    for (unsigned i = 0; i < length; ++i) frame[QmapHeaderBytes + i] = packet[i];
+    const unsigned frame_bytes = QmapHeaderBytes + length;
     clean(frame, frame_bytes);
 
     uint8_t *tre = dma + ring->tre + bytes * tx->producer;
