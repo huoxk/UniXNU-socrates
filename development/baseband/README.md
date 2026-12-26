@@ -229,4 +229,12 @@ Socrates 在发布 QRTR HELLO 服务列表前注册 RMTFS QMI 14。启动时通�
 - `E16NE`：扩展 `kern.hv_vmm_present=0` 至 `CommCenter`、`abm-helper`、`CommCenterRootHelper`、`CommCenterMobileHelper`、`BBUpdater`（`sys=4`，`vmm=128`）；`MobileGestaltHelper` / `mobileactivationd` 等保持 `1`。
 - `E16NF`：验证隐藏 `MobileGestaltHelper` 无变化，后续不纳入过滤列表。
 - `E16NG`：试发布 `CommCenter`-only `ApplePPM` 后 `CommCenter` 未打开它，且 `peakpowermanagerd`/`wifid` 触发拒绝，锁屏弹出原生「蜂窝网络问题」提示；后续撤除 `ApplePPM`。
-- 静态定位：从 `24A446` `dyld_shared_cache_arm64e.71` / `.symbols` 确认 `BootControllerLegacy::bootModem` → `CPMSModule::evaluateBrickMode_sync(PowerBudget)` → `BasebandTransport::openPCI_sync()` 调用链；后续聚焦 `SET_MANAGER_STATE(1)` 之后的失败条件。
+- 静态定位：从 `24A446` `dyld_shared_cache_arm64e.71` / `.symbols` 确认 `BootControllerLegacy::bootModem` → `CPMSModule::evaluateBrickMode_sync(PowerBudget)` → `BasebandTransport::openPCI_sync()` 与 `Baseband Firmware Path Not Found` 报错链。
+
+## Preboot BBFW 部署与双卡控制面贯通（E16NH–E16NQ）
+
+- `E16NH` / `E16NI`：撤除 `ApplePPM`，将首次 `bb-alive` 移至 `ctl_n >= 14`，并定位到此前 `vfs_lookup.c` 探针误放在 `cnp->cn_pnbuf = NULL` 释放之后。
+- `E16NJ`：**关键定位**。将 `vfs_lookup.c` 只读探针前移至 `HASBUF` 释放之前，立即捕获 `CommCenter` 与 `mobileactivationd` 在 `/private/preboot/<boot-manifest-hash>/...` 命中 `ENOENT (e=2)` 后加载 `BasebandServicesNotification.bundle`。
+- `E16NK`：**全链路贯通**。编译并签名 `arm64e` 守护进程 `qcom-cellular`（基于 `QcomSdx70Baseband/userspace/QcomCellularAgent.mm` 与 `QcomBbfwStage.h`），写入 `kernel.macho.gpuaddon`、`xpc/launchd.plist`（经本机 `libxpc` 解析与 `codesign --verify --strict` 校验）及 `kernel.macho.trustcache`，并将 `/product/baseband-chipset` 恢复为与系统盘 `/usr/standalone/update/Mav24.Release.bbfw` 一致的 `mav24`。实机首次打通 `pci=5`、`pbl=1`、`sah=1`、`qmux open=1/1 (in=327 out=394)`，「蜂窝网络问题」消失，「蜂窝数据」开关解锁并读出运营商。
+- `E16NL`–`E16NO`：在 `package/SocratesBasebandBridge.cpp` 从 `QMI_UIM_GET_CARD_STATUS (0x2f)` 实时更新 `native_xigua_nas_routes`、`native_xigua_socket_cookie` 与 `native_xigua_confirmed_empty`；在 `package/SocratesMpssStatus.c` 将 SIM 未就绪期间的 UIM 轮询缩短至 1 秒；并解除 `MarbleNasBridge` 恢复订阅对 `native_xigua_carrier[3]` 的阻塞。实机实现真实 5G NR / LTE 信号与 `SYS_INFO` / `SIG_INFO` 转发（`reported=1`，`NR_RSRP=-72 dBm`）。
+- `E16NP` / `E16NQ`：通过只读 `QMI_UIM 0x47 (Get Slot Status)` 回收冷启动未捕获的卡槽 `EF_ICCID`（仅内存使用、不落盘不记录）触发 `CBD_PROVISIONED`，并暂时关闭尚未接入 IPA/音频的 `data/wds/wan/packets/ims/voice` 开关以隔离控制面。`E16NQ` 实机稳定运行 **248 秒**（`slots=124`，`write_errors=0`），全程 `pbl=1`、`sah=1`、`qmux in=897 out=1519`、`dropped 0/0`、`mpss st=8 err=0`、`ipa fsr=0`、`rmtfs err=0`；双卡 `usim=7/7` 均读出运营商，卡一显示 5G/4G 与本机号码，卡二亮出 3 格真实信号。下一步接入 IPA v5.5 WAN 数据面与 `pdp_ip0` 上网。

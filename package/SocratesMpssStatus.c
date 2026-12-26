@@ -180,7 +180,7 @@ static void receive(void *ctx, QcomQrtr *q, uint32_t local, uint32_t node,
     ++t->replies;
     t->state = m.length + QCOM_QMI_HEADER == len ? decode(s, i, &m, &t->error) : MpssInvalid;
     if (s->radio_sample) s->radio_sample(i, t, data, len);
-    t->next_ms += IntervalMs - TimeoutMs;
+    t->next_ms += (i == MpssUim && s->sim.primary_state != 7) ? 1000 : (IntervalMs - TimeoutMs);
 }
 
 int socrates_mpss_status_attach(SocratesMpssStatus *s, QcomQrtr *q, const uint32_t *session)
