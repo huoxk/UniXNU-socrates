@@ -70,6 +70,10 @@ static int cards(SocratesMpssStatus *s, const uint8_t *p, unsigned n)
     }
     if (at != n) return -1;
     SocratesMpssTrial *a = &s->trial;
+    // Re-arm only after a fresh, validated card snapshot. A locally refused
+    // request never entered GLINK. Never replay a timeout or a modem response.
+    if (a->enabled && a->gate != TrialRestart && a->bind.state == MpssBusy &&
+        a->bind.refused < 3) a->bind.state = MpssNoService;
     if (a->enabled && a->radio_only != 1 && !a->bind.state && usims == 1 && sim.usim[0] == 1 &&
         sim.primary == 0xffff && sim.secondary == 0xffff && p[selector] <= sizeof a->aid) {
         a->aid_len = p[selector];
@@ -175,6 +179,7 @@ static void receive(void *ctx, QcomQrtr *q, uint32_t local, uint32_t node,
     }
     ++t->replies;
     t->state = m.length + QCOM_QMI_HEADER == len ? decode(s, i, &m, &t->error) : MpssInvalid;
+    if (s->radio_sample) s->radio_sample(i, t, data, len);
     t->next_ms += IntervalMs - TimeoutMs;
 }
 
@@ -215,6 +220,7 @@ static void request_once_mode(SocratesMpssStatus *s, QcomQrtr *q, unsigned i, ui
     a->deadline = now + TimeoutMs;
     op->state = qcom_qrtr_send_data(q, spec[i].local, t->node, t->port, req, len) ?
         MpssBusy : MpssPending;
+    if (op->state == MpssBusy) ++op->refused;
     if (i == MpssDms && op->state == MpssPending) ++a->online_tries;
 }
 
@@ -336,6 +342,8 @@ static void trial_poll(SocratesMpssStatus *s, QcomQrtr *q, uint64_t now)
         }
     }
     if (a->sample == s->query[MpssDms].transaction) return;
+    if (a->online.state == MpssBusy && a->online.refused < 3)
+        a->online.state = MpssNoService;
     a->sample = s->query[MpssDms].transaction;
     a->gate = trial_sample(s, q, now);
     clear_aid(a);
@@ -352,6 +360,7 @@ void socrates_mpss_status_poll(SocratesMpssStatus *s, QcomQrtr *q, uint64_t now)
             if (s->trial.enabled && (t->port || *s->session != s->generation))
                 s->trial.gate = TrialRestart;
             *t = (SocratesMpssQuery){0};
+            if (s->radio_sample) s->radio_sample(i, t, 0, 0);
             clear_values(s, i);
             if (k < 0) continue;
             t->node = q->remote_node;
@@ -362,6 +371,7 @@ void socrates_mpss_status_poll(SocratesMpssStatus *s, QcomQrtr *q, uint64_t now)
         if (t->state == MpssPending) {
             t->state = MpssTimeout;
             ++t->timeouts;
+            if (s->radio_sample) s->radio_sample(i, t, 0, 0);
             t->next_ms = now + IntervalMs - TimeoutMs;
             continue;
         }
@@ -375,6 +385,7 @@ void socrates_mpss_status_poll(SocratesMpssStatus *s, QcomQrtr *q, uint64_t now)
         if (qcom_qrtr_send_data(q, spec[i].local, t->node, t->port, req, sizeof req)) {
             ++t->refused;
             t->state = MpssBusy;
+            if (s->radio_sample) s->radio_sample(i, t, 0, 0);
             t->next_ms = now + 1000;
         } else {
             ++t->sent;

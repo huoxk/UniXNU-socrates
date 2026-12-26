@@ -38,7 +38,7 @@ static void service(void *context, QcomQrtr *router, uint32_t id, uint32_t insta
 
 static void pump(void)
 {
-    for (unsigned i = 0; i < 32; ++i) {
+    for (unsigned i = 0; i < SocratesMpssQueueDepth + 2; ++i) {
         assert(qcom_glink_poll(&modem) >= 0);
         assert(socrates_mpss_link_poll(&ap) == 0);
     }
@@ -126,15 +126,17 @@ int main(void)
     const uint8_t online[] = {0, 2, 0, 0x2e, 0, 4, 0, 1, 1, 0, 0};
     const uint8_t bind[] = {0, 3, 0, 0x38, 0, 12, 0, 1, 2, 0, 0, 1, 16, 4, 0, 1, 2, 0xaa, 0xbb};
     assert(qcom_qrtr_send_data(&ap.qrtr, 0x4006, 3, 88, online, sizeof online) == -1);
-    assert(ap.tx_count == 1);
+    assert(qcom_qrtr_send_data(&ap.qrtr, 0x4003, 3, 95, bind, sizeof bind) != 0);
+    assert(ap.tx_count == 1 && ap.bind_queued == 1 && !ap.bind_sent);
     pump();
     assert(!qcom_qrtr_send_data(&ap.qrtr, 0x4006, 3, 88, online, sizeof online));
     assert(qcom_qrtr_send_data(&ap.qrtr, 0x4003, 3, 95, bind, sizeof bind) != 0);
-    assert(!ap.tx_count);
+    assert(!ap.tx_count && ap.bind_again == 1 && !ap.bind_sent);
     pump();
     assert(!qcom_qrtr_send_data(&ap.qrtr, 0x4003, 3, 95, bind, sizeof bind));
     assert(!ap.tx_count);
     pump();
+    assert(ap.bind_sent == 1 && !ap.bind_error);
     assert(messages == 4 + SocratesMpssQueueDepth);
     const uint8_t init[178] = {0,1,0,0x21,0,171,0};
     const uint8_t ind[14] = {4,0,0,0x22,0,7,0,2,4};

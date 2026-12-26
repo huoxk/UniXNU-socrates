@@ -374,7 +374,7 @@ extern volatile int32_t native_adsp_stats[16] __attribute__((weak_import));
 extern volatile uint64_t socrates_mpss_pas[3][6] __attribute__((weak_import));
 extern volatile uint32_t socrates_mpss_table[5] __attribute__((weak_import));
 extern volatile uint32_t socrates_mpss_status[3][12] __attribute__((weak_import));
-extern volatile uint32_t socrates_mpss_trial[8] __attribute__((weak_import));
+extern volatile uint32_t socrates_mpss_trial[14] __attribute__((weak_import));
 extern volatile uint32_t socrates_mpss_sim[10] __attribute__((weak_import));
 extern volatile uint32_t socrates_mpss_trace[12] __attribute__((weak_import));
 extern volatile int32_t socrates_mpss_dsm_status __attribute__((weak_import));
@@ -382,6 +382,8 @@ extern volatile uint32_t socrates_mpss_ipa_qmi[14] __attribute__((weak_import));
 extern volatile uint64_t socrates_mpss_smmu_fault[3] __attribute__((weak_import));
 extern volatile uint32_t socrates_mpss_host_svc[11] __attribute__((weak_import));
 extern volatile char socrates_mpss_tftp_log[208] __attribute__((weak_import));
+extern volatile uint32_t socrates_mpss_cc[16] __attribute__((weak_import));
+extern volatile uint32_t socrates_mpss_bb[8] __attribute__((weak_import));
 extern volatile int32_t socrates_mpss_ipa_stats[23] __attribute__((weak_import));
 extern volatile uint32_t socrates_mpss_log_ready[7] __attribute__((weak_import));
 extern volatile char socrates_mpss_log_rows[7][208] __attribute__((weak_import));
@@ -2316,8 +2318,10 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       at = put(out, at, cap, row, sizeof row);
       if (&socrates_mpss_trial && socrates_mpss_trial[0]) {
         v = socrates_mpss_trial;
-        snprintf(row, sizeof row, "[mpss-trial] healthy=%u gate=%u seen=%x online=%u/%u bind=%u/%u",
-                 v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+        snprintf(row, sizeof row, "[mpss-trial] healthy=%u gate=%u seen=%x online=%u/%u bind=%u/%u refused=%u/%u",
+                 v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]);
+        at = put(out, at, cap, row, sizeof row);
+        snprintf(row, sizeof row, "[mpss-bind] queued=%u again=%u error=%u sent=%u", v[10], v[11], v[12], v[13]);
         at = put(out, at, cap, row, sizeof row);
       }
       if (&socrates_mpss_sim) {
@@ -2391,6 +2395,22 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       char trow[224];
       snprintf(trow, sizeof trow, "[mpss-tftp] %.200s", (const char *)socrates_mpss_tftp_log);
       at = put(out, at, cap, trow, sizeof trow);
+    }
+    if (&socrates_mpss_bb && (socrates_mpss_bb[0] || socrates_mpss_bb[1])) {
+      char brow[128];
+      snprintf(brow, sizeof brow, "[mpss-bb] en=%u cfg=%u srv=%u/%u rx=%u tx=%u wan=%u poll=%u",
+               socrates_mpss_bb[0], socrates_mpss_bb[1], socrates_mpss_bb[2], socrates_mpss_bb[3],
+               socrates_mpss_bb[4], socrates_mpss_bb[5], socrates_mpss_bb[6], socrates_mpss_bb[7]);
+      at = put(out, at, cap, brow, sizeof brow);
+      if (&socrates_mpss_cc) {
+        const volatile uint32_t *v = socrates_mpss_cc;
+        snprintf(brow, sizeof brow, "[mpss-cc] pub=%u/%u dt=%u stage=%u bb=%u pci=%u pbl=%u sah=%u ari=%u",
+                 v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[12]);
+        at = put(out, at, cap, brow, sizeof brow);
+        snprintf(brow, sizeof brow, "[mpss-qmux] open=%u/%u in=%u out=%u nas=%u reg=%d rat=%d",
+                 v[8], v[9], v[10], v[11], v[13], (int)v[14], (int)v[15]);
+        at = put(out, at, cap, brow, sizeof brow);
+      }
     }
   }
   if (&socrates_mpss_ipa_stats && socrates_mpss_ipa_stats[18]) {

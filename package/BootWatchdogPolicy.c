@@ -167,7 +167,14 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  if(!enabled && !jobs[0] && !enable_jobs[0] && !lite && !has_macos_defaults)return 0;
  policy[0]=0;if(strlcat(policy,policy_head,sizeof(policy))>=sizeof(policy))return EINVAL;
  if(enabled && strlcat(policy,policy_watchdogd,sizeof(policy))>=sizeof(policy))return EINVAL;
- if(lite)for(const char *c=lite_jobs;*c;) {if((error=append_job(&c)))return error;}
+ if(lite) {
+  int mpss_mode=0;PE_parse_boot_argn("mpss-start",&mpss_mode,sizeof(mpss_mode));
+  for(const char *c=lite_jobs;*c;) {
+   const char *e=c;while(*e && *e!=',')++e;
+   if(mpss_mode>=4 && (size_t)(e-c)==20 && !memcmp(c,"com.apple.CommCenter",20)) {c=*e?e+1:e;continue;}
+   if((error=append_job(&c)))return error;
+  }
+ }
  if(lite==2) {
   const char *icon_agent="com.apple.iconservices.iconservicesagent";
   if((error=append_job(&icon_agent)))return error;

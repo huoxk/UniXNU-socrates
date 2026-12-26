@@ -27,7 +27,7 @@ enum { TrialWait, TrialHealth, TrialCard, TrialMode, TrialOffline, TrialSet,
        TrialSettle, TrialMapping, TrialAid, TrialBind, TrialRestart, TrialEnd };
 typedef struct {
     uint16_t transaction, error;
-    uint8_t state;
+    uint8_t state, refused;
 } SocratesMpssAction;
 
 typedef struct {
@@ -41,6 +41,8 @@ typedef struct {
 typedef struct {
     SocratesMpssTrial trial;
     SocratesMpssQuery query[MpssQueries];
+    /* Synchronous owner callback. Null payload invalidates a stale sample. */
+    void (*radio_sample)(unsigned, const SocratesMpssQuery *, const uint8_t *, uint32_t);
     const uint32_t *session;
     uint32_t generation;
     uint16_t serial;

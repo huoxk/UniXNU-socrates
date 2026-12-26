@@ -214,3 +214,19 @@ Socrates 在发布 QRTR HELLO 服务列表前注册 RMTFS QMI 14。启动时通�
 可运行 `python3.12 scripts/check-socrates-baseband-inputs.py PATH_TO_QCOM_SDX70 --headers PATH_TO_XIGUA/kernel` 检查已固定版本的直接头文件和 GPU 内存排除范围。当前公开的 X70 和 xigua 快照缺少 MPSS owner 使用的一组头文件与实现，包含 `XiguaModemLoad.h`、`XiguaModemServices.h` 和 IPA 相关实现。上游 C/C++ 协议测试通过，MPSS owner 仍需补齐依赖才能链接。此检查只验证源码是否存在，完整集成还需编译和链接。
 
 固件读取器保留既有 `.b00` 入口。当编号头文件不存在时尝试 `.mdt`，从元数据文件读取头部及可定位的哈希段，其他段仍按编号读取。FAT16 和 FAT32 原有回归均通过，新增测试检查紧接头部和按文件偏移存放的元数据、截断和外置加载段。
+
+## CommCenter 桥接与排查进展（E16MH–E16NG）
+
+- `E16MH` / `E16MI`：接入 `QcomSdx70Baseband/commcenter/coachz_baseband.cpp` 与 `package/SocratesBasebandBridge.cpp`，`BootWatchdogPolicy.c` 在 `mpss-start >= 4` 时不再禁用 `com.apple.CommCenter`；修复 `OSMetaClass::preModLoad` 使用 `g_kernel_kmod_info.name`（`"__kernel__"`）；清理 `BootLog.c` `__DATA_CONST` 属性并通过 `-Wl,-rename_section,__DATA_CONST,__sdt_cstring,__TEXT,__cstring` 释放空间，16 KiB `lineage27=518/518` 通过。
+- `E16MO`：`mpss-bb en=1 cfg=1 srv=52/0`，`mpss-cc pub=22/22 dt=1 stage=3 bb=0`，手机状态栏显示「搜索…」。
+- `E16MP`：**突破**。仅对蜂窝进程返回 `kern.hv_vmm_present=0`（不改全局 `/defaults/vmm-present`），`CommCenter` 立即打开 `AppleBaseband` 6 次、配置 `pdp_ip0..3` 并调用 `AppleIPAppender sel=15`，状态栏由「搜索…」变为「无服务」。
+- `E16MQ`：`AppleBaseband` 调用序列记录为 `sel 3/15/23/1(0)/22(3/0/1)/15×4/3`，全部返回 `0`；`BasebandRadioType` 未命中仅来自 `symptomsd-diag`。
+- `E16MR`：单变量将 `/product/baseband-chipset` 与 `BasebandRadioType` 切为 `mav22`/`Mav22`，行为与 `mav24` 一致。
+- `E16MS` / `E16MV`：完整回放 `CommCenter` 前 24 次匹配字典，确认 `AppleBaseband`、`AppleBasebandPCIPDPManager`、`AppleIPAppender`、`IONameMatch=baseband` 全部命中，未发起 `AppleBasebandPCIControl` / `ACIPC` 匹配。
+- `E16NA`：`vfs_lookup.c` 追踪确认 `CommCenter`/`abm-helper` 访问 `Baseband`/`bbfw`/`bbfs`/`Mav2` 为 `n=0`，尚未进入读固件阶段。
+- `E16NB`：对齐 `unixnu-xigua` 与 `pdx234` 发布布局（`AppleBaseband` 挂 `IOResources`，无 `BasebandRadioType`/`ChipID`/`PCIDriverIsUp`，单一 `AppleBasebandPCIControl` 与 `AppleBasebandPCIInterface`），行为不变。
+- `E16NC` / `E16ND`：`E16ND` 补全 `abm-helper` 后 `[mpss-vmm] sys=2`、`abm-helper` 打开 `AppleBaseband` 3 次（`bb=9`、`ctl=16`、`sel=15×3/3`）；清理 `poll()` 抖动使 `bootstage` 干净单次 `0→3`。
+- `E16NE`：扩展 `kern.hv_vmm_present=0` 至 `CommCenter`、`abm-helper`、`CommCenterRootHelper`、`CommCenterMobileHelper`、`BBUpdater`（`sys=4`，`vmm=128`）；`MobileGestaltHelper` / `mobileactivationd` 等保持 `1`。
+- `E16NF`：验证隐藏 `MobileGestaltHelper` 无变化，后续不纳入过滤列表。
+- `E16NG`：试发布 `CommCenter`-only `ApplePPM` 后 `CommCenter` 未打开它，且 `peakpowermanagerd`/`wifid` 触发拒绝，锁屏弹出原生「蜂窝网络问题」提示；后续撤除 `ApplePPM`。
+- 静态定位：从 `24A446` `dyld_shared_cache_arm64e.71` / `.symbols` 确认 `BootControllerLegacy::bootModem` → `CPMSModule::evaluateBrickMode_sync(PowerBudget)` → `BasebandTransport::openPCI_sync()` 调用链；后续聚焦 `SET_MANAGER_STATE(1)` 之后的失败条件。

@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 #define QCOM_QRTR_HEADER 32u
-#define QCOM_QRTR_TX_PACKET_BYTES 1200u
+#define QCOM_QRTR_TX_PACKET_BYTES 4096u
 #define QCOM_QRTR_PORT_CTRL 0xfffffffeu
 #define QCOM_QRTR_NODE_BROADCAST 0xffffffffu
 #define QCOM_QRTR_MAX_LOCAL 16u

@@ -168,7 +168,11 @@ static void single_sim_trial(void)
         const unsigned expected[]={MpssQmiError,MpssInvalid,MpssTimeout,MpssBusy};
         assert(a->online.state==expected[k] && a->online.error==(k==0?52:0));
         sample(2,3,Single);sample(3,3,Single);
-        assert(online_tx==1 && !bind_tx);
+        if (k==3) {
+            /* Only a locally refused SET can be retried after fresh GETs. */
+            assert(online_tx==2 && a->online.refused==1 && a->online_tries==1);
+        } else assert(online_tx==1);
+        assert(!bind_tx);
     }
     setup(); for (unsigned j=0;j<6;++j) sample(j,0,Single);
     assert(!online_tx && bind_tx==1 && a->bind.state==MpssTimeout);

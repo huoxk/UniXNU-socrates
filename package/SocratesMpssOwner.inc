@@ -12,7 +12,7 @@ volatile uint32_t socrates_mpss_trace[12];
 volatile uint32_t socrates_mpss_table[5];
 volatile uint32_t socrates_mpss_status[3][12];
 volatile uint32_t socrates_mpss_sim[10];
-volatile uint32_t socrates_mpss_trial[8];
+volatile uint32_t socrates_mpss_trial[14];
 // Per image: PAS, metadata PA, bytes, last PAS command, full x0 and x1.
 volatile uint64_t socrates_mpss_pas[3][6];
 volatile int32_t socrates_mpss_dsm_status;
@@ -23,6 +23,20 @@ volatile uint32_t socrates_mpss_ipa_qmi[14];
 volatile uint64_t socrates_mpss_smmu_fault[3];
 volatile uint32_t socrates_mpss_host_svc[11];
 volatile char socrates_mpss_tftp_log[208];
+extern volatile uint32_t socrates_mpss_bb[8] __attribute__((weak_import));
+extern volatile int32_t native_ipa_init[20] __attribute__((weak_import));
+extern volatile int32_t native_ipa_complete[20] __attribute__((weak_import));
+int coachz_baseband_enabled(void) __attribute__((weak_import));
+void coachz_baseband_configure(void (*)(uint32_t, uint32_t, uint32_t, const void *, uint32_t),
+                               void (*)(uint32_t)) __attribute__((weak_import));
+void coachz_baseband_new_server(uint32_t, uint32_t, uint32_t, uint32_t) __attribute__((weak_import));
+void coachz_baseband_del_server(uint32_t, uint32_t, uint32_t) __attribute__((weak_import));
+int coachz_baseband_qrtr(uint32_t, uint32_t, uint32_t, const void *, uint32_t) __attribute__((weak_import));
+void socrates_radio_sample(unsigned, const SocratesMpssQuery *, const uint8_t *, uint32_t) __attribute__((weak_import));
+void socrates_cc_snapshot(void) __attribute__((weak_import));
+void coachz_baseband_report(unsigned) __attribute__((weak_import));
+void coachz_baseband_poll(void) __attribute__((weak_import));
+void xigua_baseband_control_context(uint64_t, unsigned, uint64_t) __attribute__((weak_import));
 int socrates_ipa_shared_noc_vote(bool enabled) __attribute__((weak_import));
 /* Snapshot files loaded, service added, requests, errors, replies refused. */
 volatile uint32_t socrates_mpss_rmtfs_stats[5];
@@ -42,6 +56,58 @@ bool gMpssCold;
 uint32_t gMpssStatsPa;
 int gMpssStatsRc = 1;
 SocratesIpaQmi gMpssIpaQmi;
+bool gMpssBbConfigured;
+QcomQrtrServiceEvent gMpssIpaPrevServiceHook;
+void *gMpssIpaPrevServiceCtx;
+
+void mpssBbSend(uint32_t local_port, uint32_t node, uint32_t port, const void *msg, uint32_t len) {
+    if (!gMpss || !msg || !len) return;
+    if (!qcom_qrtr_send_data(&gMpss->link.qrtr, local_port, node, port,
+                             static_cast<const uint8_t *>(msg), len)) {
+        if (&socrates_mpss_bb) socrates_mpss_bb[5] = socrates_mpss_bb[5] + 1;
+    }
+}
+
+void mpssBbDelClient(uint32_t) {}
+
+void mpssBbServiceHook(void *ctx, QcomQrtr *q, uint32_t service, uint32_t instance,
+                       uint32_t node, uint32_t port, int added) {
+    (void)ctx;
+    if (gMpssIpaPrevServiceHook)
+        gMpssIpaPrevServiceHook(gMpssIpaPrevServiceCtx, q, service, instance, node, port, added);
+    if (!gMpssBbConfigured) return;
+    if (added) {
+        if (&coachz_baseband_new_server) coachz_baseband_new_server(service, instance, node, port);
+        if (&socrates_mpss_bb) socrates_mpss_bb[2] = socrates_mpss_bb[2] + 1;
+    } else {
+        if (&coachz_baseband_del_server) coachz_baseband_del_server(service, node, port);
+        if (&socrates_mpss_bb) socrates_mpss_bb[3] = socrates_mpss_bb[3] + 1;
+    }
+}
+
+void mpssEnsureBasebandBridge() {
+    if (gMpssBbConfigured || !gMpss || !&coachz_baseband_enabled || !&coachz_baseband_configure)
+        return;
+    const bool en = coachz_baseband_enabled() != 0;
+    if (&socrates_mpss_bb) socrates_mpss_bb[0] = en ? 1u : 0u;
+    if (!en) return;
+    // coachz_baseband.o is linked with its __mod_init_func intact.
+    // XNU has already constructed and registered these classes at boot.
+    if (&native_ipa_init) { native_ipa_init[0] = 5; native_ipa_init[17] = 1; }
+    if (&native_ipa_complete) { native_ipa_complete[17] = 1; }
+    coachz_baseband_configure(mpssBbSend, mpssBbDelClient);
+    gMpssBbConfigured = true;
+    if (&socrates_mpss_bb) socrates_mpss_bb[1] = 1u;
+    if (&xigua_baseband_control_context) xigua_baseband_control_context(1ull, 1u, 0ull);
+    const auto &q = gMpss->link.qrtr;
+    if (&coachz_baseband_new_server) {
+        for (uint32_t i = 0; i < q.remote_count; ++i) {
+            coachz_baseband_new_server(q.remote[i].service, q.remote[i].instance,
+                                       q.remote[i].node, q.remote[i].port);
+            if (&socrates_mpss_bb) socrates_mpss_bb[2] = socrates_mpss_bb[2] + 1;
+        }
+    }
+}
 #endif
 constexpr uint32_t kMpssIpccClient = 2;
 
@@ -92,6 +158,9 @@ void reportMpss() {
         trial[0] = a.enabled; trial[1] = a.healthy; trial[2] = a.gate; trial[3] = a.seen;
         trial[4] = a.online.state; trial[5] = a.online.error;
         trial[6] = a.bind.state; trial[7] = a.bind.error;
+        trial[8] = a.online.refused; trial[9] = a.bind.refused;
+        trial[10] = link.bind_queued; trial[11] = link.bind_again;
+        trial[12] = link.bind_error; trial[13] = link.bind_sent;
         for (unsigned i = 0; i < MpssQueries; ++i) {
             const auto &t = gMpssStatus.query[i];
             auto *v = socrates_mpss_status[i];
@@ -407,6 +476,13 @@ void mpssTftpLog(void *, const char *op, const char *path, uint32_t, uint32_t) {
 
 void mpssTftpRx(void *, QcomQrtr *, uint32_t port, uint32_t node, uint32_t from_port,
                 const uint8_t *data, uint32_t length) {
+#ifndef SOCRATES_MPSS_CONTROL_ONLY
+    if (gMpssBbConfigured && port >= 0x4100u && port < 0x8000u && &coachz_baseband_qrtr) {
+        if (&socrates_mpss_bb) socrates_mpss_bb[4] = socrates_mpss_bb[4] + 1;
+        (void)coachz_baseband_qrtr(port, node, from_port, data, length);
+        return;
+    }
+#endif
     if ((port >= QCOM_TFTP_LISTEN_PORT0 && port < QCOM_TFTP_PORT_MIN) ||
         (port >= QCOM_TFTP_PORT_MIN && port <= QCOM_TFTP_PORT_MAX)) {
         qcom_tftp_on_packet(&gMpssTftp, port, node, from_port, data, length);
@@ -573,11 +649,17 @@ int mpssConfigureLink(void *, SocratesMpssLink *link) {
     }
     if (!rc && gMpssQuery) {
         int status = socrates_mpss_status_attach(&gMpssStatus, &link->qrtr, &link->session);
+        if (!status && &socrates_radio_sample) gMpssStatus.radio_sample = socrates_radio_sample;
 #ifndef SOCRATES_MPSS_CONTROL_ONLY
         if (!status && gMpssCold) {
             gMpssStatus.trial.radio_only = 2;
             status = socrates_ipa_qmi_attach(&gMpssIpaQmi, &link->qrtr, &link->session);
-            if (!status) gMpssIpaQmi.stats_pa = gMpssStatsPa;
+            if (!status) {
+                gMpssIpaQmi.stats_pa = gMpssStatsPa;
+                gMpssIpaPrevServiceHook = link->qrtr.service_hook;
+                gMpssIpaPrevServiceCtx = link->qrtr.service_hook_context;
+                qcom_qrtr_set_service_hook(&link->qrtr, mpssBbServiceHook, nullptr);
+            }
         }
 #endif
         return status;
@@ -1087,6 +1169,7 @@ void pollSocratesMpss() {
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
     const int rc = socrates_mpss_boot_poll(gMpss, ns / 1000000);
     if (!rc && gMpssQuery && gMpssStatus.session) {
+        bool pollBridge = false;
         auto &a = gMpssStatus.trial;
         a.enabled = gMpssTrial;
         const auto *fs = socrates_mpss_rmtfs_stats;
@@ -1097,9 +1180,32 @@ void pollSocratesMpss() {
             const int ready = socrates_ipa_qmi_poll(&gMpssIpaQmi, &gMpss->link.qrtr,
                                                     gIpaDma.packetContext, ns / 1000000);
             a.healthy = a.healthy && ready == 1;
+            if (ready == 1) {
+                mpssEnsureBasebandBridge();
+                pollBridge = gMpssBbConfigured && &coachz_baseband_poll;
+            }
+        }
+#else
+        (void)pollBridge;
+#endif
+        // Poll before the bridge can refill the outgoing QRTR queue.
+        socrates_mpss_status_poll(&gMpssStatus, &gMpss->link.qrtr, ns / 1000000);
+#ifndef SOCRATES_MPSS_CONTROL_ONLY
+        if (pollBridge) {
+            coachz_baseband_poll();
+            static unsigned lastSnapshot, lastReport;
+            const unsigned second = (unsigned)(ns / 1000000000ull);
+            if (&socrates_cc_snapshot && second != lastSnapshot) {
+                lastSnapshot = second;
+                socrates_cc_snapshot();
+            }
+            if (&coachz_baseband_report && (!lastReport || second - lastReport >= 10u)) {
+                lastReport = second;
+                coachz_baseband_report(second);
+            }
+            if (&socrates_mpss_bb) socrates_mpss_bb[7] = socrates_mpss_bb[7] + 1;
         }
 #endif
-        socrates_mpss_status_poll(&gMpssStatus, &gMpss->link.qrtr, ns / 1000000);
     }
     reportMpss();
     if (rc) {

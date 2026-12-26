@@ -48,8 +48,7 @@ int socrates_mpss_ipa_stats_alloc(const QcomSmem *smem, uint64_t base, uint32_t 
 static int enqueue(void *context, const uint8_t *packet, uint32_t length)
 {
     SocratesMpssLink *link = context;
-    if (!link->channel || !link->channel->up || length > QCOM_QRTR_TX_PACKET_BYTES ||
-        link->tx_count == SocratesMpssQueueDepth)
+    if (!link->channel || !link->channel->up || length > QCOM_QRTR_TX_PACKET_BYTES)
         return -1;
     /* The owner sends IPA and radio/provisioning requests after polling GLINK. Never
      * leave one in the retry queue beyond a timeout, BYE or service change.
@@ -62,10 +61,19 @@ static int enqueue(void *context, const uint8_t *packet, uint32_t length)
               ((port == 0x4006 && msg[0] == 0x2e) || (port == 0x4003 && msg[0] == 0x38) ||
                (port == 0x4007 && msg[0] == 0x21))) ||
              (packet[QCOM_QRTR_HEADER] == QCOM_QMI_INDICATION && port == 0x4005 && msg[0] == 0x22))) {
+            if (port == 0x4003) {
+                if (link->tx_count) { ++link->bind_queued; return -1; }
+                const int rc = qcom_glink_send(&link->glink, link->channel, packet, length);
+                if (rc == QcomGlinkAgain) ++link->bind_again;
+                else if (rc) ++link->bind_error;
+                else ++link->bind_sent;
+                return rc;
+            }
             if (link->tx_count) return -1;
             return qcom_glink_send(&link->glink, link->channel, packet, length);
         }
     }
+    if (link->tx_count >= SocratesMpssQueueDepth) return -1;
     const uint32_t slot = (link->tx_head + link->tx_count) % SocratesMpssQueueDepth;
     link->tx[slot].length = length;
     for (uint32_t i = 0; i < length; ++i) link->tx[slot].data[i] = packet[i];
@@ -130,6 +138,7 @@ int socrates_mpss_link_start(SocratesMpssLink *link, const QcomSmem *smem,
     static const QcomGlinkClient client = {state, receive};
     link->smem = *smem;
     link->tx_head = link->tx_count = link->session = 0;
+    link->bind_queued = link->bind_again = link->bind_error = link->bind_sent = 0;
     qcom_qrtr_init(&link->qrtr, 1, enqueue, link);
     qcom_glink_init(&link->glink, tx, rx, kick, kick_context);
     link->channel = qcom_glink_channel(&link->glink, "IPCRTR", SocratesMpssReceiveBytes,

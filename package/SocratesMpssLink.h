@@ -20,7 +20,7 @@ enum {
     SocratesMpssFifoBytes = 16384,
     SocratesMpssReceiveBytes = 17408,
     SocratesMpssReceiveCount = 10,
-    SocratesMpssQueueDepth = 16,
+    SocratesMpssQueueDepth = 64,
 };
 
 typedef struct {
@@ -30,6 +30,7 @@ typedef struct {
     QcomQrtr qrtr;
     QcomGlinkChannel *channel;
     uint32_t tx_head, tx_count, session;
+    uint32_t bind_queued, bind_again, bind_error, bind_sent;
     struct {
         uint32_t length;
         uint8_t data[QCOM_QRTR_TX_PACKET_BYTES];
