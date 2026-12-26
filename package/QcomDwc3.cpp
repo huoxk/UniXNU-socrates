@@ -839,6 +839,11 @@ void roleThread(void *, wait_result_t) {
 }
 extern "C" void qcom_dwc3_vbus(int online) {
     gVbusOn = online != 0;
+    if (!gVbusOn && gUcsi.errors > 0 && gUcsi.connected && !gUcsi.usb) {
+        gUcsi.status_valid = 0;
+        gUcsi.connected = 0;
+        gUcsi.usb = 0;
+    }
     cableChanged();
 }
 // Board DisplayPort Alt-Mode coordination: shares PS5169 retimer and QMP COM PHY safely with USB3.
