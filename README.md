@@ -21,7 +21,7 @@ Hardware observations below come from local development builds. The public sourc
 | Wi-Fi | 🟡 Partial | Manual association works. Automatic reconnect remains unresolved. |
 | Bluetooth | ✅ Tested | Bluetooth works on the development build. |
 | Audio and microphone | ✅ Tested | Speaker playback and microphone recording on E16G. |
-| Haptics | 🟡 Partial | The shutdown menu vibrates. Home Screen long presses and ordinary switches did not produce perceptible feedback. |
+| Haptics | ✅ Tested | Home Screen long presses and Settings switches produced feedback on E16IA. |
 | Ambient light | 🧪 Pending | Hardware validation is pending. |
 | Cellular | 🟡 Partial | Dual-SIM 5G/4G registration, signal bars, and IPA v5.5 mobile data browsing work on the development build (E16NX–E16NY). SMS, IMS, and voice calls remain in development. |
 | Hardware video decode | 🚧 In development | The Socrates VPU firmware input has not been pinned. |

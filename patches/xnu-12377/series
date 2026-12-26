@@ -26,3 +26,4 @@ sheng-platform-sleep.patch
 sheng-psci-idle.patch
 sheng-cpu-sched-ccidx.patch
 socrates-backlight-overlay-mount.patch
+device:development/haptics/socrates-mach-clock.patch

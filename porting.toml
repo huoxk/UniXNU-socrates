@@ -20,12 +20,14 @@ paths = [
   "configs/sheng*",
   "dts/sheng.dts",
   "scripts/check-socrates-config.py",
+  "patches/xnu-12377/series",
 ]
 inputs = ["Redmi K60 Pro（socrates）板级配置。"]
 configuration = ["board.toml"]
 procedure = ["配置本地依赖后运行 python3 -B scripts/check-socrates-config.py。"]
 findings = ["只保留 Socrates iOS 24A446 目标。共享配置按 arm64e、SM8550、iOS 顺序加载。",
-  "Socrates 设备配置已解析为 iOS 27.0.1（24A446）、arm64e、16 KiB。"]
+  "Socrates 设备配置已解析为 iOS 27.0.1（24A446）、arm64e、16 KiB。",
+  "板级补丁序列最后应用 socrates-mach-clock.patch。E16IA 的设备树和计数器均为 19.2 MHz，Mach 使用 5/4 比例，timebase-hz=19200000 可保留原时基。"]
 completion = ["核对正式依赖固定版本。"]
 limits = ["本仓库整理后尚未重新构建或实测。"]
 next_action = ["核对正式依赖固定版本。"]
@@ -159,7 +161,7 @@ inputs = ["Redmi K60 Pro（socrates）板级配置。"]
 configuration = ["package/GoodixTouchProbe.cpp"]
 procedure = ["按仓库 README 整理板级输入。"]
 findings = ["Goodix 使用 sheng-touch=4。共享构建仍读取 Novatek 输入，文件移至本地固件缓存。",
-  "保存 Goodix 板级代码。"]
+  "E16IA 记录单指按下和松开的时间，只在 IOA2 已有非零触感请求时区分轻触与长按。触控上报保持不变，多指操作不触发增强。"]
 completion = ["核对 Socrates 触控配置和默认驱动选择。"]
 limits = ["本仓库整理后尚未重新构建或实测。"]
 next_action = ["核对 Socrates 触控配置和默认驱动选择。"]
@@ -167,7 +169,7 @@ next_action = ["核对 Socrates 触控配置和默认驱动选择。"]
 [[area.evidence]]
 kind = "source"
 reference = "package/GoodixTouchProbe.cpp"
-result = "保存 Goodix 板级代码。"
+result = "Goodix 在更新触点数前记录单指持续时间，单独触摸不启动马达。"
 
 [[area]]
 id = "gpu"
@@ -231,7 +233,7 @@ result = "保留 WCN7850 PMIC、电源轨电压与 PCIe0 PHY 电源轨适配。"
 
 [[area]]
 id = "audio"
-status = "planned"
+status = "implemented"
 components = ["NativeIOA2Audio"]
 paths = [
   "development/e16g/README.md",
@@ -243,16 +245,29 @@ paths = [
   "development/haptics/*",
 ]
 inputs = ["Redmi K60 Pro（socrates）板级配置。"]
-configuration = ["development/e16g/README.md"]
-procedure = ["按仓库 README 整理板级输入。"]
-findings = ["AudioProbe 启动参数对齐为 audio=1 和 adsp-fw=modem:。日常测试中关机菜单有振动，桌面长按与普通开关无感。时钟实验仅保留源码。",
+configuration = ["development/e16g/README.md", "BUILDING.md"]
+procedure = ["设置 UNIXNU_ROOT 后运行 python3 -B development/haptics/test_clock.py 和 python3 -B package/tests/socrates_haptics_host.py。", "实机长按主屏幕图标、切换设置开关，核对持久日志的启动、停止、触感回读与故障计数。"]
+findings = ["AudioProbe 启动参数对齐为 audio=1 和 adsp-fw=modem:。早期版本仅在关机菜单有明显触感。",
   "E16G 历史实机已确认播放与录音。整理后的标准打包尚未验证。",
   "E16AI 实机通过 USB 读到四个 NativeIOA2Device，各有一个客户端，未发现 /product/haptics 或 AHSFirmwareReadyNotifier。E16AJ 在 iOS 27 设备树增加触感能力，并在 PM8550B 探测和 Actuator 注册成功后发布就绪通知。E16AJ 实机已读到两者及 79 个非零包络、14 次启动、14 次停止，写入错误为零，用户未感觉到振动。",
   "E16AK 单独在日常版 16K 配方中启用开机双脉冲，保持 1400 mV、5714 µs，选用 SPMI 输入并启用自动谐振、闭环制动。短触感保持 20 ms，取消立即停止，末次采样后 30 ms 超时。主机模拟及 518/518 打包检查通过。",
-  "E16MG 起 AdspProbe 同步驱动 MPSS/IPA 基带轮询，BootLog 记录基带与 IPA 遥测。"]
-completion = ["把 E16G 配方接入标准构建并进行播放、录音回归。"]
-limits = ["本仓库整理后尚未重新构建或实测。"]
-next_action = ["对比关机菜单和主屏长按触感，读取 SocratesHapticsStats 及 [haptics] 的 boot-mask、hpwr、fault、play 和 boost。", "把 E16G 配方接入标准构建并进行播放、录音回归。"]
+  "E16MG 起 AdspProbe 同步驱动 MPSS/IPA 基带轮询，BootLog 记录基带与 IPA 遥测。",
+  "E16IA 基于 E16NY 的 16 KiB 开发镜像。触感驱动按硬件配置换算 1400 mV 上限，保留 5714 µs 周期，短脉冲保持 40 ms。仅在停止状态清除单独的 AUTO_RES 锁存，启动识别最多进行 8 次只读尝试。",
+  "E16IA 实机 244 秒内记录 164 次启动和 164 次停止。109 次轻触和 11 次长按的驱动码共回读匹配 120 次，读写错误为零。实机硬件配置为 0x03，首次探测即成功。",
+  "E16IA 开发工作区使用 UniXNU-sheng 7ef60815836d540da312697b89712956094d2a77、UniXNU 6a8a3639b16b2bae452034e3701b03d8d9a4b111、SM8550 common 69cbd21c3b1172c7f5263ac5720302331170791c 和 NativeIOA2Audio b96ef3d69b65cd8a63dbb682481dc4711539c235，含本地修改。移植前公开设备基线为 7fcb5833dc8fba6b7b93cda0fae2b276124d6d5d。"]
+completion = ["正式构建后复测主屏长按、开关、播放与录音。"]
+limits = ["启动重试和配置 0x10 的增强路径在本轮仅经主机模拟验证。E16IA 的实测结果仅对应开发镜像。"]
+next_action = ["标准构建后复测触感、播放和录音，并核对多次冷启动的探测计数。"]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/tests/socrates_haptics_host.py"
+result = "主机测试覆盖 5904 组 IOA2 环形缓冲区时序、90 组探测场景及故障保护。"
+
+[[area.evidence]]
+kind = "source"
+reference = "development/haptics/test_clock.py"
+result = "校验 Mach 时基换算、48 kHz 帧间隔、24 小时累计值和定时器取整与饱和。"
 
 [[area.evidence]]
 kind = "source"
@@ -322,7 +337,8 @@ configuration = ["package/BootLog.c"]
 procedure = ["按仓库 README 整理板级输入。"]
 findings = ["移除继承的平板测试报告，设备日志留在 Git 之外。",
   "保留持久日志和诊断源码。",
-  "BootLog 新增 MPSS、TFTP、IPA RX/TX 与 CommCenter 基带桥接状态行。"]
+  "BootLog 新增 MPSS、TFTP、IPA RX/TX 与 CommCenter 基带桥接状态行。",
+  "E16IA 的 [haptics] 增加探测次数、失败阶段、配置采样、轻触与长按计数，以及驱动码回读匹配次数。"]
 completion = ["核对新镜像的启动号和日志字段。"]
 limits = ["本仓库整理后尚未重新构建或实测。"]
 next_action = ["核对新镜像的启动号和日志字段。"]

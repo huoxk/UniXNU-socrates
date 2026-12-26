@@ -190,6 +190,32 @@ extern "C" void native_touch_set_sink(void (*sink)(void *), void *context) {
     __atomic_store_n(&gTouchSink, sink, __ATOMIC_RELEASE);
 }
 
+// Track single-contact intervals only. Do not send gestures or change HID data.
+// Down, release and held duration in ms.
+extern "C" { volatile uint32_t soc_tap[3]; }
+// Config samples, stable, tap/hold/other starts, peak, drive, verified, keys, holds.
+extern "C" { volatile uint32_t soc_drive[10]; }
+// Probe attempts, last failed step, status, revision pair, requested sleep, accepted.
+extern "C" { volatile uint32_t soc_probe[6]; }
+static void socContactChange(unsigned n) {
+    if (n == native_touch_contacts) return;
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    const uint32_t now = uint32_t(ns / 1000000);
+    if (!native_touch_contacts && n == 1) {
+        __atomic_store_n(&soc_tap[1], 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&soc_tap[0], now, __ATOMIC_RELEASE);
+    } else {
+        const auto start = __atomic_exchange_n(&soc_tap[0], 0u, __ATOMIC_ACQ_REL);
+        if (!n && start) {
+            const uint32_t held = now - start;
+            if (held >= 180) __atomic_add_fetch(&soc_drive[9], 1u, __ATOMIC_RELAXED);
+            __atomic_store_n(&soc_tap[2], held, __ATOMIC_RELAXED);
+            __atomic_store_n(&soc_tap[1], now, __ATOMIC_RELEASE);
+        } else __atomic_store_n(&soc_tap[1], 0u, __ATOMIC_RELEASE);
+    }
+}
+
 void publishContacts(const struct goodix_frame &fr) {
     unsigned n = fr.count > GOODIX_MAX_TOUCH ? GOODIX_MAX_TOUCH : fr.count;
     native_touch_seq = native_touch_seq + 1;
@@ -204,6 +230,7 @@ void publishContacts(const struct goodix_frame &fr) {
     }
     __asm__ volatile("dmb ish" ::: "memory");
     native_touch_seq = native_touch_seq + 1;
+    socContactChange(n);
     native_touch_contacts = n;
     if (n > 0) {
         native_touch_last_x = fr.contacts[0].x;

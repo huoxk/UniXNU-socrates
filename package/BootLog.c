@@ -392,6 +392,9 @@ extern volatile int32_t socrates_mpss_inventory[10] __attribute__((weak_import))
 extern volatile int32_t socrates_mpss_owner_status[5] __attribute__((weak_import));
 extern volatile int32_t native_audio_stats[16] __attribute__((weak_import));
 extern volatile uint32_t native_haptics_stats[20] __attribute__((weak_import));
+extern volatile uint32_t soc_probe[6] __attribute__((weak_import));
+extern volatile uint32_t soc_drive[10] __attribute__((weak_import));
+extern volatile uint32_t soc_tap[3] __attribute__((weak_import));
 extern volatile uint32_t native_audio_amps[6][4] __attribute__((weak_import));
 extern volatile int32_t native_adsp_audio[8] __attribute__((weak_import));
 extern volatile int32_t native_mic_stats[16] __attribute__((weak_import));
@@ -2576,7 +2579,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   if (&native_haptics_stats && native_haptics_stats[0]) {
     static const char format[] __attribute__((section("__DATA_CONST,__const"))) =
       "[haptics] probe=%u hw=%x envelopes=%u starts=%u stops=%u write-errors=%u";
-    char row[128];
+    char row[208];
     const volatile uint32_t *v = native_haptics_stats;
     snprintf(row, sizeof row, format, v[0], v[1], v[2], v[3], v[4], v[5]);
     at = put(out, at, cap, row, sizeof row);
@@ -2588,6 +2591,18 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     at = put(out, at, cap, row, sizeof row);
     snprintf(row, sizeof row, power, v[12], v[13], v[15], v[16], v[17], v[18], v[19]);
     at = put(out, at, cap, row, sizeof row);
+    if (&soc_probe && &soc_drive && &soc_tap) {
+      static const char probe[] __attribute__((section("__DATA_CONST,__const"))) =
+        "[haptics] tries=%u failed-step=%u probe-rc=%u revs=%04x backoff-ms=%u accepted=%u";
+      static const char touch[] __attribute__((section("__DATA_CONST,__const"))) =
+        "[haptics] held=%u contact-ms=%u cfg3=%06x stable=%u tap=%u hold=%u other-start=%u touch-peak=%u code=%u verified=%u key=%u";
+      const volatile uint32_t *hp = soc_probe, *dr = soc_drive;
+      snprintf(row, sizeof row, probe, hp[0], hp[1], hp[2], hp[3], hp[4], hp[5]);
+      at = put(out, at, cap, row, sizeof row);
+      snprintf(row, sizeof row, touch, dr[9], soc_tap[2], dr[0], dr[1], dr[2], dr[3],
+               dr[4], dr[5], dr[6], dr[7], dr[8]);
+      at = put(out, at, cap, row, sizeof row);
+    }
   }
   // Speaker playback (AudioProbe.cpp): stage (70 done; negative: the failing step), last DSP status, DSP answers, buffer map handle,
   // buffers sent and returned, amplifiers identified / PLL locked / reporting errors (bit per amplifier), SMMU result, the two I2C engines,

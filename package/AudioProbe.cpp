@@ -128,8 +128,13 @@ int32_t smmuErrorCode(const char *e) {
 uint64_t nowMs() {uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000000;}
 
 // Socrates stock DT: PM8550B SID 7, HAP_CFG at f000 and HAP_PTN at f100.
-// The Qualcomm HAP525 direct-play interface uses a 50 mV VMAX step and a
-// 5 us period step. Start at the stock default voltage, with limited amplitude.
+// HAP525 uses a 5 us period step and a hardware-dependent VMAX step.
+extern "C" {
+extern volatile uint32_t soc_tap[3];
+extern volatile uint32_t soc_drive[10];
+extern volatile uint32_t soc_probe[6];
+extern volatile int32_t native_buttons_stats[10];
+}
 struct SocratesActuator {
     static constexpr uint8_t kRevision = 0x01, kFaultStatus = 0x0c, kHardwareConfig = 0x0d;
     static constexpr uint8_t kEnable = 0x46, kVmax = 0x48, kWaveform = 0x49;
@@ -138,7 +143,7 @@ struct SocratesActuator {
     static constexpr uint8_t kPower = 0x0b, kPriority = 0x4b, kSwr = 0x4e, kCalibration = 0x72;
     static constexpr uint8_t kBrake = 0x50, kBrakeAmp = 0x70;
     static constexpr uint8_t kDirect = 0x01, kBrakeOn = 0x08, kPlayOn = 0x80;
-    static constexpr uint32_t kTimeoutMs = 30, kTapMs = 20, kAuditMs = 8;
+    static constexpr uint32_t kTimeoutMs = 30, kTapMs = 40, kAuditMs = 8;
     Region core, ownership, observer, channels;
     IOLock *lock = nullptr;
     thread_call_t watchdog = nullptr;
@@ -147,12 +152,22 @@ struct SocratesActuator {
     bool reportedPulse = false, audited = false, trailing = false;
     uint8_t vmaxCode = 0;
     uint64_t lastSampleMs = 0, startedMs = 0;
+    // HAP525 revision 4: Direct is an 8-bit register on both observed
+    // configurations. Keep voltage selection independent of signal scaling.
+    static constexpr uint8_t kDefaultFloor = 96, kTapFloor = 100, kHoldFloor = 112;
+    static_assert(kDefaultFloor <= kTapFloor && kTapFloor < kHoldFloor && kHoldFloor <= 127);
+    uint8_t hw = 0, attack = 0, lastPlain = 0;
+    bool stable = false;
 
-    bool read(int apid, uint8_t reg, uint8_t &value) {
+    int readStatus(int apid, uint8_t reg, uint8_t &value) {
         const br_arbiter arb{nullptr, nullptr, 0};
         const int status = br_read8(reinterpret_cast<volatile uint32_t *>(observer.va), &arb, apid, reg, &value);
         if (status) __atomic_add_fetch(&native_haptics_stats[18], 1u, __ATOMIC_RELAXED);
-        return status == 0;
+        return status;
+    }
+
+    bool read(int apid, uint8_t reg, uint8_t &value) {
+        return readStatus(apid, reg, value) == 0;
     }
 
     bool write(int apid, uint8_t reg, uint8_t value) {
@@ -172,6 +187,25 @@ struct SocratesActuator {
         native_haptics_stats[6] = fault;
         return !(fault & 7u);
     }
+
+    // PM8550B AUTO_RES_ERROR is latched after some pulses. Only acknowledge
+    // that bit while stopped. Keep power/short faults and live audits strict.
+    bool readyForPulse() {
+        uint8_t fault = 0;
+        if (playing || !read(config, kFaultStatus, fault)) return false;
+        native_haptics_stats[6] = fault;
+        if (fault == 0x02) {
+            constexpr uint8_t kFaultClear = 0x66;
+            if (!write(config, kFaultClear, 0x02) || !healthy()) return false;
+            if (!reportedRecovery) {
+                reportedRecovery = true;
+                IOLog("socrates-haptics: AUTO_RES latch cleared before pulse\n");
+            }
+            return true;
+        }
+        return !(fault & 7u);
+    }
+    bool reportedRecovery = false;
 
     bool setup() {
         constexpr unsigned period = 5714u / 5u;
@@ -199,19 +233,38 @@ struct SocratesActuator {
         return read(apid, reg, value) ? value : 0xffu;
     }
 
+    // Match only an existing nonzero IOA2 burst. Classify once, at onset.
+    // A release can precede delivery via the audio ring by a few buckets.
+    uint8_t touchAttack(uint64_t t) const {
+        if (!stable || (hw != 0x03 && hw != 0x10) || native_buttons_stats[3]) return 0;
+        const uint32_t down = __atomic_load_n(&soc_tap[0], __ATOMIC_ACQUIRE);
+        const uint32_t up = __atomic_load_n(&soc_tap[1], __ATOMIC_ACQUIRE);
+        if (!down && (!up || uint32_t(t) - up > 120)) return 0;
+        const uint32_t age = down ? uint32_t(t) - down : __atomic_load_n(&soc_tap[2], __ATOMIC_RELAXED);
+        if (age > 6000) return 0;
+        return age >= 180 ? kHoldFloor : kTapFloor;
+    }
+
     // Once per pulse on the watchdog, never wait for power in the audio callback.
     bool auditLocked() {
         audited = true;
         auto *v = native_haptics_stats;
         v[7] = snapshot(config, kPower);
         v[8] = snapshot(config, kPlay);
-        v[9] = snapshot(pattern, kAmplitude);
+        uint8_t measured = 0;
+        const bool valid = read(pattern, kAmplitude, measured);
+        v[9] = valid ? measured : 0x100u;
         v[11] = snapshot(config, kEnable);
         if (boost >= 0)
             v[13] = (snapshot(boost, 0x41) << 16) | (snapshot(boost, 0x46) << 8) | snapshot(boost, 0x0b);
-        if (v[7] != 0xffu && (v[7] & 3u) == 3u && v[8] == (kPlayOn | kBrakeOn | kDirect))
+        const bool ready = v[7] != 0xffu && (v[7] & 3u) == 3u &&
+                           v[8] == (kPlayOn | kBrakeOn | kDirect);
+        const bool ok = healthy();
+        if (attack && valid && ready && ok && v[9] == soc_drive[6])
+            __atomic_add_fetch(&soc_drive[7], 1u, __ATOMIC_RELAXED);
+        if (ready)
             __atomic_add_fetch(&v[16], 1u, __ATOMIC_RELAXED);
-        return healthy();
+        return ok;
     }
 
     void stopLocked() {
@@ -225,6 +278,7 @@ struct SocratesActuator {
             configured = false;
             armed = false;
         }
+        attack = 0;
         if (!playing) __atomic_add_fetch(&native_haptics_stats[4], 1u, __ATOMIC_RELAXED);
     }
 
@@ -238,17 +292,73 @@ struct SocratesActuator {
         auto &self = *static_cast<SocratesActuator *>(param);
         IOLockLock(self.lock);
         if (self.playing) {
-            const uint64_t end = self.trailing ? self.startedMs + kTapMs : self.lastSampleMs + kTimeoutMs;
+            const uint64_t end = self.trailing ? self.startedMs + kTapMs :
+                self.lastSampleMs + kTimeoutMs;
             if (self.armed && !self.audited && nowMs() < end && !self.auditLocked())
                 self.armed = false;
             const uint64_t now = nowMs();
-            if (self.armed && now < end) self.scheduleWatchdog(uint32_t(end - now));
+            // Do not leave a boosted last sample active beyond the touch
+            // window when IOA2 stalls before its trailing zero.
+            const uint64_t limit = self.startedMs + kTapMs;
+            if (self.armed && self.attack && now >= limit && now < end) {
+                self.attack = 0;
+                self.armed = self.write(self.pattern, kAmplitude, self.lastPlain);
+            }
+            const uint64_t next = self.attack && limit < end ? limit : end;
+            if (self.armed && now < next) self.scheduleWatchdog(uint32_t(next - now));
             else {
                 self.stopLocked();
                 if (self.playing) self.scheduleWatchdog(kTimeoutMs);
             }
         }
         IOLockUnlock(self.lock);
+    }
+
+    // Called on audioThread, before IOA2 decides whether to create Actuator.
+    // A failed read used to suppress this endpoint until the next boot.
+    // Only replay the read-only identity transaction. Never retry a PLAY,
+    // a fault acknowledgement, a remap or an ownership refusal here.
+    static constexpr unsigned kProbeAttempts = 8;
+    bool probeIdentity() {
+        for (unsigned i = 0; i < 6; ++i) soc_probe[i] = 0;
+        for (unsigned attempt = 0; attempt < kProbeAttempts; ++attempt) {
+            if (attempt) {
+                const uint32_t delay = 1u << attempt; // 2, 4, ..., 128 ms
+                soc_probe[4] += delay;
+                IOSleep(delay);
+            }
+            soc_probe[0] = attempt + 1;
+            uint8_t cfg = 0, ptn = 0, h0 = 0, h1 = 0, h2 = 0;
+            unsigned stage = 1;
+            int rc = readStatus(config, kRevision, cfg);
+            if (!rc) { stage = 2; rc = readStatus(pattern, kRevision, ptn); }
+            soc_probe[3] = (uint32_t(cfg) << 8) | ptn;
+            if (!rc && (cfg != 4 || ptn != 4)) {
+                // A successful but unsupported revision must never arm.
+                stage = 3;
+                rc = ENXIO;
+            }
+            if (!rc) { stage = 4; rc = readStatus(config, kHardwareConfig, h0); }
+            if (!rc) { stage = 5; rc = readStatus(config, kHardwareConfig, h1); }
+            if (!rc) { stage = 6; rc = readStatus(config, kHardwareConfig, h2); }
+            if (rc) {
+                soc_probe[1] = stage;
+                soc_probe[2] = unsigned(rc);
+                continue;
+            }
+
+            // Do not vote across attempts. A mixed HW_CONFIG keeps the
+            // conservative direct setting and never enables touch gain.
+            stable = h0 == h1 && h1 == h2;
+            hw = h0;
+            soc_drive[0] = (uint32_t(h0) << 16) | (uint32_t(h1) << 8) | h2;
+            soc_drive[1] = stable;
+            vmaxCode = uint8_t(1400u / ((!stable || (hw & 2u)) ? 50u : 32u));
+            __atomic_store_n(&native_haptics_stats[1], hw, __ATOMIC_RELAXED);
+            soc_probe[5] = 1;
+            return true;
+        }
+        return false;
     }
 
     static int start(void *ctx) {
@@ -273,16 +383,11 @@ struct SocratesActuator {
         }
         if (!mapRegion(0xc440000, count * BR_OBS_APID_STRIDE, self.observer) ||
             !mapRegion(0xc500000, count * BR_CHNL_APID_STRIDE, self.channels)) return ENXIO;
-        uint8_t configRev = 0, patternRev = 0, hardware = 0;
-        if (!self.read(self.config, kRevision, configRev) ||
-            !self.read(self.pattern, kRevision, patternRev) ||
-            configRev != 4 || patternRev != 4 ||
-            !self.read(self.config, kHardwareConfig, hardware)) {
-            IOLog("socrates-haptics: unsupported config/pattern revision %u/%u\n", configRev, patternRev);
+        if (!self.probeIdentity()) {
+            IOLog("socrates-haptics: probe exhausted tries=%u stage=%u rc=%u rev=%x\n",
+                  soc_probe[0], soc_probe[1], soc_probe[2], soc_probe[3]);
             return ENXIO;
         }
-        self.vmaxCode = uint8_t(1400u / ((hardware & 2u) ? 50u : 32u));
-        __atomic_store_n(&native_haptics_stats[1], hardware, __ATOMIC_RELAXED);
         // Read-only diagnostics. Never change boost voltage, protection or ownership.
         int owner = -1;
         self.boost = bc_find(&arb, count, 0x7f2, &owner);
@@ -328,12 +433,25 @@ struct SocratesActuator {
         IOLockUnlock(self.lock);
     }
 
+    // NativeIOA2 delivers an unsigned 7-bit envelope. HAP525 PTN
+    // DIRECT_PLAY (0x26) has an unsigned 8-bit full scale. Keep VMAX
+    // at the board default and the old mapping on other hardware.
+    static uint8_t directCode(uint8_t envelope) {
+        return uint8_t((uint32_t(envelope) * 255u + 63u) / 127u);
+    }
+
     static void submitAmplitude(void *ctx, uint8_t amplitude) {
         auto &self = *static_cast<SocratesActuator *>(ctx);
         amplitude &= 0x7f;
         if (amplitude) __atomic_add_fetch(&native_haptics_stats[2], 1u, __ATOMIC_RELAXED);
         IOLockLock(self.lock);
         const uint64_t now = nowMs();
+        self.directLocked(amplitude, now);
+        IOLockUnlock(self.lock);
+    }
+
+    void directLocked(uint8_t amplitude, uint64_t now) {
+        auto &self = *this;
         if (!self.armed) {
             self.stopLocked();
         } else if (!amplitude) {
@@ -346,21 +464,35 @@ struct SocratesActuator {
         } else {
             const bool fresh = !self.playing;
             if (fresh) {
+                self.attack = self.touchAttack(now);
                 native_haptics_stats[19] = 0;
-                self.armed = self.healthy();
+                self.armed = self.readyForPulse();
                 if (self.armed && !self.configured) self.configured = self.setup();
             }
             if (amplitude > native_haptics_stats[19]) native_haptics_stats[19] = amplitude;
+            const bool wide = self.stable && self.hw == 3u;
+            self.lastPlain = wide ? directCode(amplitude) : amplitude;
+            if (native_buttons_stats[3] || (!fresh && now - self.startedMs >= kTapMs))
+                self.attack = 0;
             if (fresh || now - self.startedMs < kTapMs) {
                 const uint8_t peak = uint8_t(native_haptics_stats[19]);
-                amplitude = peak < 96 ? 96 : peak;
+                const uint8_t floor = self.attack ? self.attack : kDefaultFloor;
+                amplitude = peak < floor ? floor : peak;
             }
-            if (!self.armed || !self.configured || !self.write(self.pattern, kAmplitude, amplitude) ||
+            // Outside the touch attack keep E16HY's response, including
+            // button chords, notifications and the rest of a long waveform.
+            const uint8_t drive = (self.attack || wide)
+                ? directCode(amplitude) : amplitude;
+            if (!self.armed || !self.configured || !self.write(self.pattern, kAmplitude, drive) ||
                 (fresh && !self.update(kEnable, 0x80, 0x80))) {
                 self.armed = false;
                 self.stopLocked();
                 IOLog("socrates-haptics: direct-play setup or amplitude write failed\n");
             } else {
+                if (self.attack) {
+                    soc_drive[5] = native_haptics_stats[19];
+                    soc_drive[6] = drive;
+                }
                 self.trailing = false;
                 self.lastSampleMs = nowMs();
                 if (fresh) {
@@ -370,10 +502,15 @@ struct SocratesActuator {
                     self.playing = true;
                     if (self.write(self.config, kPlay, kPlayOn | kBrakeOn | kDirect)) {
                         __atomic_add_fetch(&native_haptics_stats[3], 1u, __ATOMIC_RELAXED);
+                        const unsigned path = self.attack == kHoldFloor ? 3u :
+                            (self.attack ? 2u : 4u);
+                        __atomic_add_fetch(&soc_drive[path], 1u, __ATOMIC_RELAXED);
+                        if (native_buttons_stats[3])
+                            __atomic_add_fetch(&soc_drive[8], 1u, __ATOMIC_RELAXED);
                         self.scheduleWatchdog(kAuditMs);
                         if (!self.reportedPulse) {
                             self.reportedPulse = true;
-                            IOLog("socrates-haptics: first actuator pulse amplitude=%u\n", amplitude);
+                            IOLog("socrates-haptics: actuator 8-bit tap40 input=%u\n", amplitude);
                         }
                     } else {
                         self.armed = false;
@@ -383,7 +520,6 @@ struct SocratesActuator {
                 }
             }
         }
-        IOLockUnlock(self.lock);
     }
 
     static void cancel(void *ctx) {
@@ -394,6 +530,7 @@ struct SocratesActuator {
         IOLockUnlock(self.lock);
     }
 };
+
 SocratesActuator actuator;
 void fail(int step) {
     native_audio_stats[0] = -step;

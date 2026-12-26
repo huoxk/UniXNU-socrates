@@ -29,6 +29,19 @@ python3 -B scripts/extract-files.py --check
 
 预检在临时目录核对通用脚本、SoC 版本、移植记录、设备树、启动参数和 `release --check` 计划。未设置 `UNIXNU_UEFI` 时跳过 ABL DTB 校验。预检不下载依赖、不编译内核、不接触手机。手动 [package 工作流](.github/workflows/package.yml) 需要预置以上依赖并带有 `socrates` 标签的 macOS 自托管 runner，仅做预检，不上传产物。
 
+## 触感反馈
+
+在上面的环境中初始化 UniXNU 的 `drivers/NativeIOA2Audio` 后，运行两项主机测试。第二项会编译该驱动的 C 核心，并用模拟寄存器和定时器测试板级代码。
+
+```sh
+python3 -B development/haptics/test_clock.py
+python3 -B package/tests/socrates_haptics_host.py
+```
+
+[内核补丁序列](patches/xnu-12377/series)已启用 [Mach 时钟补丁](development/haptics/socrates-mach-clock.patch)。当设备树和硬件计数器均为 19.2 MHz 时，Mach 默认报告 24 MHz，48 kHz 音频每帧对应 500 个 Mach 时钟周期。该设置影响系统计时，硬件频率保持不变。用 `timebase-hz=19200000` 可做原始时基对照测试。
+
+实机测试时长按主屏幕图标，再切换设置中的普通开关。查看持久日志里的 `[haptics]`，确认 `accepted=1`，观察 `hold`、`tap` 和 `verified` 的增量，停止操作后核对 `starts` 与 `stops`。回读可确认驱动码，振动强度仍需实际体验。E16IA 首次探测成功，启动重试仅经主机模拟验证。
+
 ## 完整构建前
 
 1. 用 `git submodule update --init --recursive` 初始化 8 个驱动子模块。UniXNU 主仓库仍需要下表所列基准上的本地 iOS profile 和适配改动。
