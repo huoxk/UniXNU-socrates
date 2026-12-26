@@ -247,7 +247,8 @@ procedure = ["按仓库 README 整理板级输入。"]
 findings = ["AudioProbe 启动参数对齐为 audio=1 和 adsp-fw=modem:。日常测试中关机菜单有振动，桌面长按与普通开关无感。时钟实验仅保留源码。",
   "E16G 历史实机已确认播放与录音。整理后的标准打包尚未验证。",
   "E16AI 实机通过 USB 读到四个 NativeIOA2Device，各有一个客户端，未发现 /product/haptics 或 AHSFirmwareReadyNotifier。E16AJ 在 iOS 27 设备树增加触感能力，并在 PM8550B 探测和 Actuator 注册成功后发布就绪通知。E16AJ 实机已读到两者及 79 个非零包络、14 次启动、14 次停止，写入错误为零，用户未感觉到振动。",
-  "E16AK 单独在日常版 16K 配方中启用开机双脉冲，保持 1400 mV、5714 µs，选用 SPMI 输入并启用自动谐振、闭环制动。短触感保持 20 ms，取消立即停止，末次采样后 30 ms 超时。主机模拟及 518/518 打包检查通过。"]
+  "E16AK 单独在日常版 16K 配方中启用开机双脉冲，保持 1400 mV、5714 µs，选用 SPMI 输入并启用自动谐振、闭环制动。短触感保持 20 ms，取消立即停止，末次采样后 30 ms 超时。主机模拟及 518/518 打包检查通过。",
+  "E16MG 起 AdspProbe 同步驱动 MPSS/IPA 基带轮询，BootLog 记录基带与 IPA 遥测。"]
 completion = ["把 E16G 配方接入标准构建并进行播放、录音回归。"]
 limits = ["本仓库整理后尚未重新构建或实测。"]
 next_action = ["对比关机菜单和主屏长按触感，读取 SocratesHapticsStats 及 [haptics] 的 boot-mask、hpwr、fault、play 和 boost。", "把 E16G 配方接入标准构建并进行播放、录音回归。"]
@@ -313,12 +314,13 @@ result = "采用主仓库的通用 package.sh，单一 iOS 目标通过 board.to
 id = "diagnostics"
 status = "planned"
 components = ["QcomIris"]
-paths = ["package/BootLog.c", "reports/*"]
+paths = ["package/BootLog.c", "package/BootWatchdogPolicy.c", "reports/*"]
 inputs = ["Redmi K60 Pro（socrates）板级配置。"]
 configuration = ["package/BootLog.c"]
 procedure = ["按仓库 README 整理板级输入。"]
 findings = ["移除继承的平板测试报告，设备日志留在 Git 之外。",
-  "保留持久日志和诊断源码。"]
+  "保留持久日志和诊断源码。",
+  "BootLog 新增 MPSS、TFTP、IPA RX/TX 与 CommCenter 基带桥接状态行。"]
 completion = ["核对新镜像的启动号和日志字段。"]
 limits = ["本仓库整理后尚未重新构建或实测。"]
 next_action = ["核对新镜像的启动号和日志字段。"]
@@ -330,17 +332,17 @@ result = "保留持久日志和诊断源码。"
 
 [[area]]
 id = "cellular"
-status = "planned"
+status = "implemented"
 components = []
-paths = ["package/tests/socrates_ipa_qmi_host.c", "dts/socrates.dts", "dts/socrates-mpss-reserved.dtsi", "development/baseband/**", "package/SocratesMpssInventory.inc", "package/SocratesMpssLayout.h", "package/SocratesMpssOwner.inc", "package/QcomRpmh.c", "package/QcomRpmh.h", "package/SocratesMpssPlatform.h", "package/SocratesMpssPlatform.c", "package/SocratesIpaDma.h", "package/SocratesIpaDma.c", "package/SocratesIpaDma.inc", "package/CpuFreqProbe.cpp", "package/tests/socrates_ipa_dma_host.c", "package/SocratesRmtfs.h", "package/SocratesRmtfs.c", "package/tests/socrates_rmtfs_host.c", "package/tests/socrates_mpss_power_host.c", "package/SocratesMpssBoot.c", "package/SocratesMpssBoot.h", "package/tests/socrates_mpss_boot_host.c", "package/SocratesMpssLink.c", "package/SocratesMpssLink.h", "package/SocratesMpssStatus.c", "package/SocratesMpssStatus.h", "package/tests/socrates_mpss_status_host.c", "package/QcomQrtr.c", "package/QcomQrtr.h", "package/tests/socrates_mpss_link_host.c", "package/tests/socrates_mpss_layout_host.c", "package/AdspFirmware.c", "package/ModemSplitLayout.h", "package/tests/modem_split_layout_host.c", "scripts/check-socrates-baseband-inputs.py"]
+paths = ["package/tests/socrates_ipa_qmi_host.c", "dts/socrates.dts", "dts/socrates-mpss-reserved.dtsi", "development/baseband/**", "package/SocratesMpssInventory.inc", "package/SocratesMpssLayout.h", "package/SocratesMpssOwner.inc", "package/SocratesBasebandBridge.cpp", "package/QcomTftpQrtr.h", "package/QcomRpmh.c", "package/QcomRpmh.h", "package/SocratesMpssPlatform.h", "package/SocratesMpssPlatform.c", "package/SocratesIpaDma.h", "package/SocratesIpaDma.c", "package/SocratesIpaDma.inc", "package/CpuFreqProbe.cpp", "package/tests/socrates_ipa_dma_host.c", "package/SocratesRmtfs.h", "package/SocratesRmtfs.c", "package/tests/socrates_rmtfs_host.c", "package/tests/socrates_mpss_power_host.c", "package/SocratesMpssBoot.c", "package/SocratesMpssBoot.h", "package/tests/socrates_mpss_boot_host.c", "package/SocratesMpssLink.c", "package/SocratesMpssLink.h", "package/SocratesMpssStatus.c", "package/SocratesMpssStatus.h", "package/tests/socrates_mpss_status_host.c", "package/QcomQrtr.c", "package/QcomQrtr.h", "package/tests/qrtr_host.c", "package/tests/socrates_mpss_link_host.c", "package/tests/socrates_mpss_layout_host.c", "package/AdspFirmware.c", "package/ModemSplitLayout.h", "package/tests/modem_split_layout_host.c", "scripts/check-socrates-baseband-inputs.py"]
 inputs = ["Socrates Snapdragon X70 / SM8550，iOS 27.0.1（24A446）。"]
-configuration = ["保留原厂 MPSS、modem DTB、IPA、GSI 和 DSM 内存区域。尚未启用蜂窝驱动。"]
-procedure = ["核对内存交接，接入 QcomSdx70Baseband，并分阶段验证 QMI、SIM、数据和通话。"]
+configuration = ["保留原厂 MPSS、modem DTB、IPA、GSI 和 DSM 内存区域。开发版通过 mpss-start=4 启用基带与 IPA v5.5 数据面。"]
+procedure = ["核对内存交接，接入 QcomSdx70Baseband，并分阶段验证 QMI、SIM、数据、IMS、短信和通话。"]
 findings = ["预检核对基带相关的五个 no-map 节点，蜂窝实验代码保留在设备仓库。",
-  "已接入可选的只读固件清点，支持编号头文件或 .mdt 元数据，检查加载段边界和重叠，并记录已有的 MPSS SMEM 状态。目标 MPSS、modem DTB、IPA 和 DSM 范围均已由 GPU 内存池排除。 16K 实际启动 DTB 含五个保留区。补丁在 UEFI 板级内存表显式保留 DSM。DarwinBoot 从最终 EFI 内存图发布保留区，XNU 校验并记录，待实机核对。Socrates MPSS GLINK/QRTR 通过双端主机测试并链接入 16K 内核。启动状态机通过固件布局、SMP2P ready、PAS 顺序和故障清理测试，已接入固件、PAS、SMEM 和 IPCC 内核回调。已接入 RPMh 投票计划和 AOP load-state。DSM 转交与回收接入标准 SCM，主机测试覆盖请求格式。接入 IPA 核心时钟 RPMh IP0 投票与停机清理，已通过主机测试及 arm64e 16 KiB 目标文件编译。RMTFS 共享区按原厂 2.5 MiB 尺寸动态分配，已接入 SCM 共享和停机回收。主机测试和 16 KiB 目标文件编译通过。RMTFS QMI 14 接入 QRTR，在启动时从四个原厂 NV 分区建立内存副本，基带写入仅修改副本。模拟报文测试通过。接入可选 IPA PAS 15 固件加载和 GSI 启用位读取，区分 IPA SMP2P 时钟查询与 setup-ready，补充持久化诊断。接入四个 GSI 通道的 DMA 内存布局和独立 4 KiB 页表准备。主机测试逐页验证，已读取 GSI 通道和事件环占用状态并生成 v5 配置计划，主机测试覆盖资源冲突。CPU 与 IPA 的 SH0、MC0、ACV 由同一 TCS 提交并等待确认，调频回归测试验证带宽下限和撤销。接入 SN3、SN0、SH1、CN0 的 active-only 互连投票，主机测试覆盖 VCD 分组提交和空闲保留值。接入 IPA 双 stream 的 SMMU 上下文安装、故障中断与确认后回收。96 个 SPI 已与原厂 DTS 核对。接入四组 GSI 通道与事件环分配、配置回读和失败清理。主机模拟通过，接入四个 AP IPA 端点的配置回读和逆序恢复，主机模拟和 16 KiB 目标文件编译通过。接入 IPA QSB、Qtime 和资源组，支持现有配置只读校验以及写入失败后的逆序恢复。IPA 本地表的两批初始化命令已接入 DMA 准备和边界验证，已接入 AP 命令通道启动、两批本地表命令提交、完成回执校验与通道清理。主机模拟和 16 KiB 目标文件编译通过。接入 LAN/WAN RX 启动、完成事件验证、缓冲回收与计数，模拟验证两条环回绕。接入 WAN TX 通道、QMAPv5 发送描述符与 WAN 收包解析，主机测试验证队列回绕、背压和截断输入，16 KiB 目标文件编译通过。尚未实机验证 IPA 命令或收发。公开版 X70 协议测试通过。"]
-completion = ["完成 SIM 与网络注册、移动数据、IMS、普通电话拨接和双向通话音频。"]
-limits = ["未在实机启动 Socrates MPSS。RMTFS 需要实机核对 GPT 标签和请求。IPA/GSI 数据面和 iOS 通话集成仍未完成。"]
-next_action = ["核对 UEFI 与 XNU 内存交接和 RMTFS 配合，补齐 IPA/GSI 数据面及 iOS 蜂窝服务。"]
+  "E16MG–E16NY 开发版已完成 MPSS/IPA v5.5 冷启动、只读 RMTFS/TFTP 服务、QcomSdx70Baseband CommCenter 桥接、双卡 5G/4G 注册与信号格显示，以及 4 字节 QMAPv1 IPA WAN 数据面（含 31 ms HOLB 定时器与持续无线电状态轮询），实测可通过蜂窝网络浏览网页与加载视频。"]
+completion = ["补齐 SMS-over-IMS 短信、IMS 注册、VoLTE/VoNR 电话拨接及双向通话音频。"]
+limits = ["短信、IMS 注册与语音通话尚未完成；目前实机结果来自本地 16K 开发版构建。"]
+next_action = ["接入 IMS DCM（mux 5/6）与 native_xigua_voice/voice2，推进 SMS-over-IMS 与 VoLTE/VoNR。"]
 
 [[area.evidence]]
 kind = "source"
