@@ -23,7 +23,7 @@ Hardware observations below come from local development builds. The public sourc
 | Audio and microphone | ✅ Tested | Speaker playback and microphone recording on E16G. |
 | Haptics | 🟡 Partial | The shutdown menu vibrates. Home Screen long presses and ordinary switches did not produce perceptible feedback. |
 | Ambient light | 🧪 Pending | Hardware validation is pending. |
-| Cellular | 🚧 In development | Mobile data, IMS, and calls remain unverified. |
+| Cellular | 🟡 Partial | Dual-SIM 5G/4G registration, signal bars, and IPA v5.5 mobile data browsing work on the development build (E16NX–E16NY). SMS, IMS, and voice calls remain in development. |
 | Hardware video decode | 🚧 In development | The Socrates VPU firmware input has not been pinned. |
 
 ## Build

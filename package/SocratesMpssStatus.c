@@ -375,7 +375,7 @@ void socrates_mpss_status_poll(SocratesMpssStatus *s, QcomQrtr *q, uint64_t now)
             t->next_ms = now + IntervalMs - TimeoutMs;
             continue;
         }
-        if (t->sent + t->refused >= (s->trial.enabled ? TrialAttempts : MaxAttempts)) continue;
+        if (!s->radio_sample && t->sent + t->refused >= (s->trial.enabled ? TrialAttempts : MaxAttempts)) continue;
         clear_values(s, i);
         t->error = 0;
         if (!++s->serial) ++s->serial;

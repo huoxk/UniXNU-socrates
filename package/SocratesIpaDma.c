@@ -316,6 +316,8 @@ static const IpaEndpointRegister ipa_endpoint_registers[] = {
     {IpaWanRx, 0x18, UINT32_MAX, 0xff000000},
     {IpaWanRx, IpaAggregation, IpaAggregationFields, 0},
     {IpaWanRx, 0x2c, 1, 0},
+    {IpaWanRx, 0x30, 0x1ff, (1u << 8) | 31u},
+    {IpaWanRx, 0x2c, 1, 1},
     {IpaWanRx, 0x38, 7, 0},
     {IpaWanRx, 0x40, 0x3ff, 0},
 

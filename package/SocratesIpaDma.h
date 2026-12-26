@@ -88,7 +88,7 @@ int socrates_gsi_allocate(const SocratesGsiIo *, const SocratesIpaGsiContext *, 
 int socrates_gsi_release(const SocratesGsiIo *, const SocratesIpaGsiContext *, SocratesGsiLease *);
 
 enum {
-    SocratesIpaEndpointRegisters = 36,
+    SocratesIpaEndpointRegisters = 38,
     SocratesIpaEndpointOk = 0,
     SocratesIpaEndpointUnavailable = 1,
     SocratesIpaEndpointReadback = 2,
