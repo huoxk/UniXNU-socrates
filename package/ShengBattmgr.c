@@ -518,12 +518,15 @@ void sheng_battmgr_snapshot(const ShengBattmgr *b, ShengBatterySnapshot *s)
     s->external_known = HAS(BmUsbOnline);
     s->status_known = HAS(BmStatus);
     s->external = HAS(BmUsbOnline) && V(BmUsbOnline) != 0;
-    const int gauges = HAS(BmGauge1Remaining) && HAS(BmGauge1Full) && HAS(BmGauge2Remaining) && HAS(BmGauge2Full);
-    const int64_t remaining = gauges ? (int64_t)(uint32_t)V(BmGauge1Remaining) + (uint32_t)V(BmGauge2Remaining) : 0;
-    const int64_t full = gauges ? (int64_t)(uint32_t)V(BmGauge1Full) + (uint32_t)V(BmGauge2Full) : 0;
-    int percent = full > 0 ? (int)((remaining * 100 + full / 2) / full) : HAS(BmCapacity) ? (V(BmCapacity) + 50) / 100 : 0;
+    /* Single-cell 1S battery on socrates (Redmi K60 Pro, 5000 mAh): prefer ADSP BATT_CAPACITY (0.01%),
+     * falling back to FG1 (0x8a/0x8b) only — never sum dual-cell Gauge2 (0xa6/0xa7) which halves SOC. */
+    const int fg1 = HAS(BmGauge1Remaining) && HAS(BmGauge1Full) && V(BmGauge1Full) > 0;
+    const int64_t remaining = fg1 && V(BmGauge1Remaining) > 0 ? (int64_t)(uint32_t)V(BmGauge1Remaining) : 0;
+    const int64_t full = fg1 ? (int64_t)(uint32_t)V(BmGauge1Full) : 0;
+    int percent = HAS(BmCapacity) ? (V(BmCapacity) + 50) / 100
+                                  : full > 0 ? (int)((remaining * 100 + full / 2) / full) : 0;
     s->percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
-    s->charge_known = full > 0 || HAS(BmCapacity);
+    s->charge_known = HAS(BmCapacity) || full > 0;
     s->voltage_mv = HAS(BmVoltage) ? V(BmVoltage) / 1000 : 0;
     s->current_ma = HAS(BmCurrent) ? -V(BmCurrent) / 1000 : 0;
     int adapter = 0;
@@ -543,8 +546,8 @@ void sheng_battmgr_snapshot(const ShengBattmgr *b, ShengBatterySnapshot *s)
     /* -40 to 90 C; the firmware answers a fixed out-of-range value when it has no reading */
     s->temperature_valid = HAS(BmTemperature) && V(BmTemperature) >= -4000 && V(BmTemperature) <= 9000;
     s->temperature = s->temperature_valid ? V(BmTemperature) : 0;
-    s->raw_mah = gauges && remaining > 0 ? (int)(remaining > 100000 ? remaining / 1000 : remaining)
-                                         : HAS(BmCharge) ? V(BmCharge) / 1000 : 0;
+    s->raw_mah = fg1 && remaining > 0 ? (int)(remaining > 100000 ? remaining / 1000 : remaining)
+                                      : HAS(BmCharge) ? V(BmCharge) / 1000 : 0;
     s->full_mah = HAS(BmFull) ? V(BmFull) / 1000 : 0;
     s->design_mah = HAS(BmDesign) ? V(BmDesign) / 1000 : 0;
     s->cycles = HAS(BmCycles) ? V(BmCycles) : 0;

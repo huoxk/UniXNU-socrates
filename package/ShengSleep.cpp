@@ -41,6 +41,12 @@ extern "C" volatile struct armcpu_sleep_stats armcpu_sleep_stats __attribute__((
 extern "C" int sheng_buttons_sleep_check(void) __attribute__((weak_import));
 extern "C" void sheng_wifi_awdl_sleep_quiesce(void) __attribute__((weak_import));
 extern "C" void sheng_wifi_sleep_radio(int sleeping) __attribute__((weak_import));
+extern "C" void sheng_wifi_wake(void) __attribute__((weak_import));
+extern "C" volatile uint32_t sheng_wifi_sleep_off_enabled __attribute__((weak_import));
+extern "C" volatile uint32_t sheng_wifi_sleep_stats[6] __attribute__((weak_import));
+extern "C" int fuxi_mm_display_sleep(int asleep) __attribute__((weak_import));
+extern "C" size_t fuxi_mm_rail_text(char *out, size_t capacity) __attribute__((weak_import));
+extern "C" volatile unsigned native_legacy_panel_off __attribute__((weak_import));
 extern "C" void sheng_display_standby_sleep_quiesce(void) __attribute__((weak_import));
 extern "C" void sheng_display_standby_wake_async(void) __attribute__((weak_import));
 extern "C" void sheng_dp_sleep_quiesce(void) __attribute__((weak_import));
@@ -54,6 +60,8 @@ extern "C" int socrates_ipcc_sleep_enter(void);
 extern "C" int socrates_ipcc_sleep_should_wake(void);
 extern "C" void socrates_ipcc_sleep_leave(void);
 extern "C" void socrates_ipcc_sleep_resume(void);
+extern "C" volatile uint32_t socrates_ipcc_last_wake_id __attribute__((weak_import));
+extern "C" volatile uint32_t socrates_ipcc_wake_sig[4] __attribute__((weak_import));
 extern "C" {extern volatile int32_t native_buttons_stats[10] __attribute__((weak_import));}
 extern "C" {extern volatile int32_t native_keyboard_stats[17] __attribute__((weak_import));}
 extern "C" {
@@ -190,20 +198,53 @@ enum SocWakeSource { SocWakeNone = 0, SocWakePower = 1, SocWakeModem = 2, SocWak
 volatile int gSource = SocWakeNone;
 volatile uint32_t gModemWakes, gDataWakes, gWifiWakes;
 volatile uint64_t gTotalAsleepMs;
+volatile int gDisplayRc;
+volatile uint32_t gMmSleeps, gMmWakes;
+bool gMmSleepEnabled;
 bool gIpccMasked;
 
+bool panelIsOff() {
+    return !&native_legacy_panel_off ||
+           __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0u;
+}
+
+void resumeGovernors() {
+    __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
+    if (gMmSleepEnabled && &fuxi_mm_display_sleep) {
+        const int rc = fuxi_mm_display_sleep(0);
+        if (rc) {
+            gDisplayRc = rc;
+            IOLog("socrates sleep: display clock/rails restore failed (%d)\n", rc);
+        } else {
+            gMmWakes = gMmWakes + 1;
+        }
+    }
+}
+
 void publishSleepDiag(const char *tag) {
-    char buf[256];
+    char buf[384];
     const volatile struct armcpu_sleep_stats *st = &armcpu_sleep_stats;
+    const uint32_t wifiLvl = &sheng_wifi_sleep_off_enabled
+                                 ? __atomic_load_n(&sheng_wifi_sleep_off_enabled, __ATOMIC_ACQUIRE)
+                                 : 0u;
+    const uint32_t wifiOff = &sheng_wifi_sleep_stats ? sheng_wifi_sleep_stats[0] : 0u;
+    const uint32_t wifiM3 = &sheng_wifi_sleep_stats ? sheng_wifi_sleep_stats[4] : 0u;
+    const uint32_t ipccId = &socrates_ipcc_last_wake_id ? socrates_ipcc_last_wake_id : 0u;
+    const uint32_t s0 = &socrates_ipcc_wake_sig ? socrates_ipcc_wake_sig[0] : 0u;
+    const uint32_t s1 = &socrates_ipcc_wake_sig ? socrates_ipcc_wake_sig[1] : 0u;
+    const uint32_t s2 = &socrates_ipcc_wake_sig ? socrates_ipcc_wake_sig[2] : 0u;
+    const uint32_t s3 = &socrates_ipcc_wake_sig ? socrates_ipcc_wake_sig[3] : 0u;
     snprintf(buf, sizeof buf,
-             "tag=%s st=%d rc=%d entries=%u total_ms=%llu last_ms=%llu intid=%u rsn=%u sp=%u fail=%u pwr=%d mdm=%u dat=%u wifi=%u ws=%d po=%d",
+             "tag=%s st=%d rc=%d entries=%u total_ms=%llu last_ms=%llu intid=%u rsn=%u sp=%u fail=%u pwr=%d mdm=%u dat=%u wifi=%u ws=%d po=%d mm_rc=%d mm_s=%u mm_w=%u wifi_lvl=%u wifi_off=%u wifi_m3=%u ipcc_id=%#x ipcc_s=%u/%u/%u/%u",
              tag, sheng_sleep_stats[0], sheng_sleep_stats[5],
              st ? st->entries : 0u, (unsigned long long)gTotalAsleepMs,
              st ? (unsigned long long)counterMs(st->asleep_ticks) : 0ull,
              st ? st->last_intid : 0u, st ? st->last_reason : 0u,
              st ? st->spurious : 0u, st ? st->cpu_off_failures : 0u,
              sheng_sleep_stats[3], gModemWakes, gDataWakes, gWifiWakes,
-             sheng_sleep_stats[6], sheng_sleep_stats[7]);
+             sheng_sleep_stats[6], sheng_sleep_stats[7],
+             gDisplayRc, gMmSleeps, gMmWakes, wifiLvl, wifiOff, wifiM3,
+             ipccId, s0, s1, s2, s3);
     if (auto *root = IORegistryEntry::fromPath("IOService:/")) {
         root->setProperty("soc-sleep-diag", buf);
         root->release();
@@ -251,31 +292,46 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
     IOPMrootDomain *root = IOService::getPMRootDomain();
     switch (message) {
     case kIOMessageSystemWillSleep:
-        __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
-        if (sheng_bt_sleep_quiesce) sheng_bt_sleep_quiesce();
-        if (sheng_gpu_sleep_quiesce) sheng_gpu_sleep_quiesce();
-        if (sheng_cpufreq_sleep_quiesce) sheng_cpufreq_sleep_quiesce();
+        // Follow fuxi dpm_suspend order (socrates M11 standby is owned by AppleARMBacklight,
+        // NOT ShengDisplayStandby): radios (Wi-Fi AWDL + radio/M3, then BT) -> GPU ->
+        // display clock/MMCX+MXC rails -> CPU/DDR/LLCC votes last.
         if (sheng_wifi_awdl_sleep_quiesce) sheng_wifi_awdl_sleep_quiesce();
+        if (sheng_wifi_sleep_radio) sheng_wifi_sleep_radio(1);
+        if (sheng_bt_sleep_quiesce) sheng_bt_sleep_quiesce();
+        __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
+        if (sheng_gpu_sleep_quiesce) sheng_gpu_sleep_quiesce();
+        if (gMmSleepEnabled && &fuxi_mm_display_sleep && panelIsOff()) {
+            const int rc = fuxi_mm_display_sleep(1);
+            gDisplayRc = rc;
+            if (!rc) gMmSleeps = gMmSleeps + 1;
+            else IOLog("socrates sleep: display clock/rails sleep failed (%d)\n", rc);
+        }
+        if (sheng_cpufreq_sleep_quiesce) sheng_cpufreq_sleep_quiesce();
         sheng_sleep_stats[6] = sheng_sleep_stats[6] + 1;
         break;
     case kIOMessageSystemWillNotSleep:
-        __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
+        resumeGovernors();
+        if (sheng_wifi_sleep_radio) sheng_wifi_sleep_radio(0);
+        if (sheng_wifi_wake) sheng_wifi_wake();
         break;
     case kIOMessageSystemWillPowerOn:
+        resumeGovernors();
         if (root && gSource == SocWakePower)
             root->claimSystemWakeEvent(root, kWakeEventSource, "socrates power");
         break;
     case kIOMessageSystemHasPoweredOn: {
-        __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
+        resumeGovernors();
         socrates_ipcc_sleep_resume();
+        if (sheng_wifi_sleep_radio) sheng_wifi_sleep_radio(0);
+        if (sheng_wifi_wake) sheng_wifi_wake();
         sheng_sleep_stats[7] = sheng_sleep_stats[7] + 1;
         if (&armcpu_sleep_stats) {
             const uint64_t ms = counterMs(armcpu_sleep_stats.asleep_ticks);
             gTotalAsleepMs = gTotalAsleepMs + ms;
-            IOLog("socrates sleep: S3 woke src=%d intid=%u rsn=%u after %llu ms (entries=%u total=%llu ms fail=%u)\n",
+            IOLog("socrates sleep: S3 woke src=%d intid=%u rsn=%u after %llu ms (entries=%u total=%llu ms fail=%u mm_rc=%d)\n",
                   gSource, armcpu_sleep_stats.last_intid, armcpu_sleep_stats.last_reason,
                   (unsigned long long)ms, armcpu_sleep_stats.entries,
-                  (unsigned long long)gTotalAsleepMs, armcpu_sleep_stats.cpu_off_failures);
+                  (unsigned long long)gTotalAsleepMs, armcpu_sleep_stats.cpu_off_failures, gDisplayRc);
         }
         publishSleepDiag("wake");
         if (root && gSource == SocWakePower)
@@ -330,15 +386,71 @@ void sleepThread(void *, wait_result_t) {
     IOLog("sheng sleep: wake sources lid (intid %u) and power (intid %u)%s\n", SHENG_SLEEP_LID_INTID, SHENG_SLEEP_POWER_INTID,
           sheng_buttons_sleep_check ? "" : ", power key check missing");
 #else
-    IOLog("socrates sleep: iOS S3 armed (power=513 ipcc=261 data=464 wifi=173 psci=0x40000004)\n");
+    unsigned mmSleep = 1u;
+    PE_parse_boot_argn("mm-display-sleep", &mmSleep, sizeof mmSleep);
+    gMmSleepEnabled = mmSleep != 0u;
+    if (&sheng_wifi_sleep_off_enabled) {
+        uint32_t wifiOff = 2u;   // radio off + MHI M3 suspend (matches fuxi Wi-Fi sleep)
+        PE_parse_boot_argn("wifi-sleep-off", &wifiOff, sizeof wifiOff);
+        __atomic_store_n(&sheng_wifi_sleep_off_enabled, wifiOff, __ATOMIC_RELEASE);
+    }
+    if (&fuxi_mm_rail_text) {
+        char mmBuf[256];
+        if (fuxi_mm_rail_text(mmBuf, sizeof mmBuf) > 0) {
+            if (auto *root = IORegistryEntry::fromPath("IOService:/")) {
+                root->setProperty("soc-mm-diag", mmBuf);
+                root->release();
+            }
+        }
+    }
+    IOLog("socrates sleep: iOS S3 armed (power=513 ipcc=261 data=464 wifi=173 psci=0x40000004 mm_rails=%u wifi_off=2)\n", mmSleep);
     publishSleepDiag("armed");
 #endif
 }
 }  // namespace
 
+#if !(defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX)
+extern "C" volatile unsigned native_legacy_panel_off __attribute__((weak_import));
+namespace {
+void iosPanelQuiesceThread(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "socrates panel quiesce");
+    uint32_t offMs = 0;
+    bool quiesced = false;
+    for (;;) {
+        IOSleep(500);
+        const bool panelOff = (&native_legacy_panel_off &&
+                               __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0);
+        if (!panelOff) {
+            offMs = 0;
+            quiesced = false;
+            continue;
+        }
+        if (offMs < 3000u) offMs += 500u;
+        if (!quiesced && offMs >= 3000u) {
+            quiesced = true;
+            if (sheng_wifi_awdl_sleep_quiesce) sheng_wifi_awdl_sleep_quiesce();
+            if (sheng_gpu_sleep_quiesce) sheng_gpu_sleep_quiesce();
+            if (sheng_cpufreq_sleep_quiesce) sheng_cpufreq_sleep_quiesce();
+            IOLog("socrates sleep: panel_off >= 3s quiesced awdl/gpu/cpufreq\n");
+        }
+    }
+}
+}  // namespace
+#endif
+
 extern "C" void sheng_sleep_probe(void) {
     if (sheng_power_policy_probe) sheng_power_policy_probe();
     if (sheng_led_probe) sheng_led_probe();
+#if !(defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX)
+    {
+        static bool iosQuiesceStarted = false;
+        if (!iosQuiesceStarted) {
+            iosQuiesceStarted = true;
+            thread_t qt = nullptr;
+            if (kernel_thread_start(iosPanelQuiesceThread, nullptr, &qt) == KERN_SUCCESS) thread_deallocate(qt);
+        }
+    }
+#endif
     unsigned enabled = 0;
     if (!PE_parse_boot_argn("platform-sleep", &enabled, sizeof enabled) || enabled != 1 || sheng_sleep_stats[0]) return;
     sheng_sleep_stats[0] = 1;

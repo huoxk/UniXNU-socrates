@@ -764,10 +764,21 @@ extern "C" int socrates_ipcc_sleep_enter(void) {
     for (uint32_t id : kSleepMaskDoorbells) wr(gIpcc, QCOM_IPCC_RECV_DISABLE, id);
     return 1;
 }
+extern "C" volatile uint32_t socrates_ipcc_last_wake_id;
+extern "C" volatile uint32_t socrates_ipcc_wake_sig[4];
+volatile uint32_t socrates_ipcc_last_wake_id;
+volatile uint32_t socrates_ipcc_wake_sig[4];
 extern "C" int socrates_ipcc_sleep_should_wake(void) {
     if (!gIpcc.va) return 0;
     const uint32_t id = rd(gIpcc, QCOM_IPCC_RECV_ID);
-    return id != QCOM_IPCC_NONE && (id >> 16) == 2u;
+    if (id != QCOM_IPCC_NONE && (id >> 16) == 2u) {
+        socrates_ipcc_last_wake_id = id;
+        const uint32_t sig = id & 0xffffu;
+        const uint32_t slot = sig < 3u ? sig : 3u;
+        socrates_ipcc_wake_sig[slot] = socrates_ipcc_wake_sig[slot] + 1u;
+        return 1;
+    }
+    return 0;
 }
 extern "C" void socrates_ipcc_sleep_leave(void) {
     if (!gIpcc.va) return;
