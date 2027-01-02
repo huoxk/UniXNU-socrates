@@ -18,13 +18,13 @@ Hardware observations below come from local development builds. The public sourc
 | Storage | ✅ Tested | Native UFS root booted. Experimental parallel reads are disabled by default and await hardware testing. |
 | Touch | ✅ Tested | Goodix touchscreen. |
 | USB-C | ✅ Tested | USB 2.0 device connection to a Mac. Reconnection from the public build and USB host mode remain unverified. |
-| Wi-Fi | 🟡 Partial | Manual association works. Automatic reconnect remains unresolved. |
+| Wi-Fi | ✅ Tested | Manual connection and automatic reconnection to a saved Wi-Fi network after reboot worked on the test device. |
 | Bluetooth | ✅ Tested | Bluetooth works on the development build. |
 | Audio and microphone | ✅ Tested | Speaker playback and microphone recording work. |
 | Rotation, proximity and Raise to Wake | ✅ Tested | Screen rotation, blanking during earpiece calls and pickup wake worked on development builds. |
 | [CoreMotion](BUILDING.md#运动传感器) | ✅ Tested | Accelerometer, gyroscope, magnetometer and device motion callbacks work. Compass can show the native calibration prompt on cold start. Recalibrate as needed after reboot. |
 | Haptics | ✅ Tested | Long-pressing Home Screen icons and toggling Settings switches produce haptic feedback. |
-| Ambient light | ✅ Tested | Auto-brightness combines front and rear sensor readings. The system toggle and manual adjustment work. See [per-device inputs and UI integration](BUILDING.md#环境光和自动亮度). |
+| Ambient light | ✅ Tested | Auto-brightness combines front and rear sensor readings. With auto-brightness turned off in Settings, the display returns to the last manual brightness level after reboot. See [per-device inputs and UI integration](BUILDING.md#环境光和自动亮度). |
 | Cellular | ✅ Tested | Dual-SIM 5G/4G registration, IPA v5.5 mobile data, SMS, and call audio (earpiece, speakerphone toggle, microphone, post-call recording, DTMF keypad tones) work on development builds. SIM 1 VoNR, VoLTE (pure 4G call + data), volatile 5G/4G switching, and 4G signal bars are verified on device. Baseband reports SMS-over-IMS ready; SIM 2 IMS and calls remain untested. |
 | Standby power | 🟡 Partial | iOS S3 deep sleep (`platform-sleep=1`) works: ADSP/AOP IPCC wakes are masked so only the modem, power key, mobile data and Wi-Fi wake the SoC (single sleeps of 70 s+ measured). Overnight drain is being re-measured. |
 | Hardware video decode | ✅ Tested | Qualcomm Iris VPU (`QcomIris`) with `VideoToolbox` sandbox grant works on device: Safari web H.264 hardware decode plays smoothly with zero dropped frames (`451/452` frames, `dropped=0`) and native H.264 / HEVC (`hvc1`) / VP9 / AV1 capability reporting. |
