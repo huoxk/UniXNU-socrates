@@ -30,6 +30,13 @@ struct Panel {
         return rc;
     }
 };
+// No rear sensor in the host fixture unless a test provides a sample.
+static uint32_t rearFrame[7];
+static int soc_aux_read(unsigned i,uint32_t *out) {
+    assert(i==4);
+    memcpy(out,rearFrame,sizeof rearFrame);
+    return rearFrame[0]!=0;
+}
 struct ShengBacklight : OSObject {
     Panel panel;
     IOTimerEventSource timer, *request=&timer;
@@ -41,6 +48,8 @@ struct ShengBacklight : OSObject {
         info=*v;
     }
     void setProperty(const char *key, unsigned *v, size_t len) {
+        if(!strcmp(key,"SocBootBrightness")) {assert(len==24 && v[3]==soc_saved_dbv);return;}
+        if(!strcmp(key,"SocDualLight")) {assert(len==12);return;}
         if(!strcmp(key,"SocSliderRecovery")) {assert(len==12 && v[1]==skippedNarrow);return;}
         if(!strcmp(key,"SocBrightnessBridge")) {assert(len==16 && v[2]==hintCount && v[3]==assists);return;}
         if(!strcmp(key,"SocBrightnessRequests")) {assert(len==36 && v[4]==firstRise.blocked);return;}
@@ -109,7 +118,7 @@ static void curves() {
         unsigned prev=x;
         do {
             unsigned v=ramp.next();
-            assert(ramp.steps<=106);
+            assert(ramp.steps<=96+(2047-8)/20);
             assert(x<=y ? prev<=v && v<=y : y<=v && v<=prev);
             prev=v;
         } while (ramp.advance());
@@ -144,6 +153,7 @@ static void persistence() {
         printf("PASS previous snapshot %u DBV %u\n",index,expected);
     }
 }
+static void runUntil(ShengBacklight &d,unsigned until);
 static void resume() {
     reset();
     ShengBacklight d;
@@ -156,14 +166,16 @@ static void resume() {
     d.lux(32,40000);
     assert(d.restores==6 && d.level==2047 && notes==0);
     d.set(8,40080);
+    assert(d.target==8 && d.level<2047);
+    const auto beforeBlank=d.panel.sent.size();
     d.power(false,40100); d.set(8,40101);
     assert(d.info.blank && soc_user_dbv==2047 && !notes);
     gRequest=(1ull<<63)|(uint64_t(gUiEpoch)<<16)|8;
-    native_legacy_panel_off=1; d.power(true,40200); assert(d.panel.sent.back()==8);
+    native_legacy_panel_off=1; d.power(true,40200); assert(d.panel.sent.size()==beforeBlank);
     native_legacy_panel_off=0; d.run(40250); d.set(8,40251); d.set(2047,40252);
     d.run(40500);d.run(41100);
     assert(d.wakes==1 && d.restores==9 && d.level==2047 && d.info.manual==2047 && !notes);
-    d.set(540,43000); d.run(43500);
+    d.set(540,43000); runUntil(d,43500);
     assert(soc_user_dbv==540 && !notes);
     d.power(false,45000); d.set(2047,45003); d.power(true,45100);
     d.set(2047,45130);d.run(45400);d.run(46000);
@@ -174,7 +186,7 @@ static void resume() {
 }
 static void runUntil(ShengBacklight &d,unsigned until) {
     while(clock_ms<until) {
-        uint64_t t=clock_ms+(d.target?16u:100u);
+        uint64_t t=clock_ms+(d.target?8u:100u);
         d.run(t>until?until:t);
     }
 }
@@ -191,26 +203,26 @@ static void coldStart() {
     d.drag(2047,3400);d.power(false,3420);d.power(true,5000);
     runUntil(d,7800);assert(d.level==564 && !d.firstRise.raw);
     for(auto x:d.panel.sent) assert(x==564);
-    d.drag(1400,8100);d.drag(1530,8110);
+    d.drag(1400,8100);d.drag(1530,8110);runUntil(d,8350);
     assert(d.level==socManual(1530) && d.firstRise.settled);
-    d.drag(2047,8120);assert(d.level==2047);
+    d.drag(2047,8360);runUntil(d,8600);assert(d.level==2047);
     reset();ShengBacklight e;
     soc_saved_dbv=40;e.run(100);runUntil(e,2500);
     e.drag(2047,3000);e.run(3127);assert(e.level==40);
-    e.run(3128);assert(e.level==2047 && e.manualCount==1 && e.firstRise.accepted==1);
+    e.run(3128);assert(e.target==2047);runUntil(e,3400);assert(e.level==2047 && e.manualCount==1 && e.firstRise.accepted==1);
     puts("PASS cold boot stale maximum, isolated pulse, cancellation on blank, drag and single tap");
 }
 static void autoMode() {
     reset(); ShengBacklight d;
-    d.run(1000); d.set(1023,1500); d.run(2000);
+    d.run(1000); d.set(1023,1500); runUntil(d,2000);
     d.sample(10000,2500);runUntil(d,5500);
     assert(d.kind==SocAuto);
     unsigned prev=d.level;
     d.panel.rc=-3; d.run(5516);
-    assert(d.level==prev && d.timer.delay==17);
+    assert(d.level==prev && d.timer.delay==3);
     d.panel.rc=0; d.run(5533);
-    for(unsigned i=1;i<=110 && d.target;i++) {
-        d.run(5533+i*16); assert(d.level<=prev); prev=d.level;
+    for(unsigned i=1;i<=197 && d.target;i++) {
+        d.run(5533+i*8); assert(d.level<=prev); prev=d.level;
     }
     assert(d.level==socLevel(30<<16) && d.info.automatic && soc_user_dbv==1023);
     unsigned was=d.level;
@@ -292,7 +304,7 @@ static void toggleReplay() {
     // E16IQ ID 507, followed by an extra physical write. The release
     // notification has no corresponding SyncDBV transaction.
     pair(3400,35607,2.544296);
-    unsigned expected=d.level;
+    unsigned expected=d.target ? d.target : d.level;
     physical(3411,2.544296);d.run(3460);
     d.noteSlider(35607,3476);d.run(3477);runUntil(d,4000);
     printf("54.332%% before duplicate %u after release %u saved %u\n",expected,d.level,d.choice.stable);
@@ -309,17 +321,17 @@ static void toggleReplay() {
             physical(t,y);
             d.noteSlider(pos,t+7);d.run(t+8);
         } else pair(t,pos,y);
-        const unsigned goal=d.level;
+        const unsigned goal=d.target ? d.target : d.level;
         assert(fabs(double(socSlider(goal))/65536.-x)<.0012);
-        unsigned writes=d.writes;
-        physical(t+10,y);d.run(t+59);d.run(t+111);
-        assert(d.level==goal && d.writes==writes);
-        t+=130;++count;
+        unsigned requests=d.manualCount;
+        physical(t+10,y);runUntil(d,t+340);
+        assert(d.level==goal && d.manualCount==requests);
+        t+=350;++count;
     }
     assert(count==sizeof(pairs)/sizeof(*pairs) && d.level==40 && !d.enabled);
     assert(d.skippedNarrow==count && d.rawTimeouts==0);
     // Delayed release on a second physical write, no new transaction at release.
-    pair(t,35607,2.544296);physical(t+817,2.545);
+    pair(t,35607,2.544296); runUntil(d,t+500);physical(t+817,2.545);
     d.noteSlider(35725,t+893);d.run(t+928);
     assert(d.level>expected && d.level<680);
     t+=1200;
@@ -329,26 +341,73 @@ static void toggleReplay() {
     pair(t,65536,2.635895);
     physical(t+2,2.635895);d.run(t+104);
     assert(d.choice.preferred==2047 && d.target==2047);
-    d.panel.rc=0;d.run(t+121);
+    d.panel.rc=0;d.run(t+121);runUntil(d,t+330);
     assert(d.level==2047 && d.info.error==0);
     const unsigned tx=d.writes;
     uint64_t hold=d.choice.allowAls;
-    physical(t+140,2.634);d.run(t+245);
+    physical(t+340,2.634);d.run(t+445);
     physical(t+1600,2.635895);d.run(t+1650);
     assert(d.writes==tx && d.level==2047 && d.choice.allowAls==hold);
     d.power(false,t+1700);d.power(true,t+2000);runUntil(d,t+3800);
     assert(d.level==2047 && !d.pairedNits && !d.narrowNits);
-    pair(t+4000,0,2.467453);
+    pair(t+4000,0,2.467453);runUntil(d,t+4199);
     assert(d.level==40);
     pair(t+4200,65536,2.635895);
     d.setAutomatic(true);d.run(t+4210);
     assert(d.enabled && !d.pairedNits);
-    pair(t+4250,35607,2.544296);physical(t+4260,2.544296);d.run(t+4361);
+    pair(t+4250,35607,2.544296);physical(t+4260,2.544296);runUntil(d,t+4499);
     assert(d.level==expected && d.enabled);
-    d.drag(2047,t+4500);assert(d.level==2047 && !d.pairedNits);
-    physical(t+4600,2.467453);d.run(t+4650);
+    d.drag(2047,t+4500);runUntil(d,t+4800);assert(d.level==2047 && !d.pairedNits);
+    physical(t+4900,2.467453);d.run(t+4950);runUntil(d,t+5200);
     assert(d.level==40 && d.rawTimeouts==1);
     puts("PASS late release, busy panel, tail suppression, persistence, wake, auto toggle, genuine low request");
     puts("PASS synthetic slider samples, both orders, duplicate writes, minimum endpoint");
 }
-int main() {toggleReplay();curves();persistence();resume();coldStart();autoMode();noise();manualOnly();}
+static void bootAutoPreference() {
+    for(unsigned saved : {0u,564u}) {
+        reset(); ShengBacklight d;
+        socrates_springboard_ready=0;
+        d.setAutomatic(false); d.run(100);
+        soc_saved_dbv=saved;
+        d.setAutomatic(true); d.run(200);
+        socrates_springboard_ready=1; d.run(500);
+        runUntil(d,2400);d.drag(672,2500);runUntil(d,4000);
+        assert(d.level==208 && !d.info.enabled && soc_user_dbv==(208|SocOff));
+        d.power(false,4100);d.power(true,5000);
+        for(unsigned t=5100;t<100000;t+=100){d.sample(10000000,t);d.run(t);}
+        assert(!d.transitions && d.level==208 && !d.info.enabled);
+        d.setAutomatic(true);d.run(100100);runUntil(d,110000);
+        assert(d.info.enabled && d.level>208);
+    }
+    puts("PASS early auto-off, late restore, wake, manual slider and explicit re-enable");
+}
+static void bootRestore() {
+    reset(); ShengBacklight u; socrates_springboard_ready=0;
+    u.setAutomatic(false); u.restoreRequest=564; u.run(50);
+    assert(u.level==564 && u.bootSource==2 && !u.enabled);
+    socrates_springboard_ready=1; u.run(500);u.drag(2047,600);runUntil(u,2300);
+    assert(u.level==564 && !u.transitions);
+    u.set(830,3000);runUntil(u,3600);u.restoreRequest=564;u.run(3700);
+    assert(u.level==830);
+    reset(); ShengBacklight v; v.restoreRequest=2047;v.run(100);
+    for(unsigned t=200;t<=9000;t+=8) v.sample(2000,t);
+    assert(v.enabled && v.level<2047 && v.transitions==1);
+    unsigned dim=v.level;
+    rearFrame[0]=1;rearFrame[2]=3;rearFrame[3]=500000;rearFrame[6]=3;
+    for(unsigned t=9100;t<=24000;t+=8) v.sample(2000,t);
+    assert(v.dual[2]==54000 && v.level>dim);
+    rearFrame[6]=0;assert(v.controlLux()==2000);
+    rearFrame[0]=0;assert(v.controlLux()==2000);
+    assert(socDualLux(-1,rearFrame)==-1);
+    puts("PASS cached boot, live user priority, auto resumes, rear cap and invalid rear fallback");
+    reset(); ShengBacklight a; socrates_springboard_ready=0;
+    a.set(2047,100); assert(soc_user_dbv==2047);
+    soc_saved_dbv=564; soc_saved_off=1; a.run(600);
+    assert(a.level==564 && !a.enabled && soc_user_dbv==(564|SocOff));
+    socrates_springboard_ready=1; a.run(1000); runUntil(a,3000);
+    a.set(750,3200); runUntil(a,3700);assert(a.level==750);
+    reset(); ShengBacklight b; b.run(100); b.set(750,2100); runUntil(b,2600);
+    soc_saved_dbv=2047; b.run(2700); assert(b.level==750 && soc_user_dbv==750);
+    puts("PASS late UFS beats boot replay but never overrides post-start manual input");
+}
+int main() {bootRestore();bootAutoPreference();toggleReplay();curves();persistence();resume();coldStart();autoMode();noise();manualOnly();}

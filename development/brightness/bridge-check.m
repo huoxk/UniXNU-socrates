@@ -4,6 +4,12 @@
 #include "Bridge.inc"
 int main(void) {
     @autoreleasepool {
+        for(unsigned i=40;i<=2047;i++) {
+            unsigned word=socCacheValue(i);
+            assert(socCacheDecode(word)==i);
+            for(unsigned j=0;j<32;j++) assert(!socCacheDecode(word^(1u<<j)));
+        }
+        assert(!socCacheValue(0) && !socCacheValue(2048) && !socCacheDecode(0));
         unsigned n=0;
         assert([socExtractCommand(@YES,@"DisplayBrightnessAuto",&n) isEqual:socModeKey] && n==1);
         assert([socExtractCommand(@0,@"DisplayBrightnessAuto",&n) isEqual:socModeKey] && !n);

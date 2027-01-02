@@ -34,12 +34,14 @@ int sheng_adsp_send(ShengAdspChannel *c,const void *p,uint32_t n) {
 int main(void){
     const uint32_t ctrl=QCOM_QRTR_PORT_CTRL;
     sheng_qrtr_start();
-    assert(gQrtr.local_count==8 && gQrtr.client_mask==2);
+    assert(gQrtr.local_count==9 && gQrtr.client_mask==4);
     linkState(NULL,1);
     uint32_t msg[13]={1,2,5,ctrl,0,20,1,ctrl,2,0,0,0,0};
     linkReceive(NULL,(uint8_t*)msg,52);
-    assert(count==15 && soc_sensor_boot[0]==7 && !soc_sensor_boot[1]);
-    for(unsigned i=1;i<15;i+=2) {
+    assert(count==16 && soc_sensor_boot[0]==7 && !soc_sensor_boot[1]);
+    // SERVREG uses one unicast frame between the locator and TFTP pairs.
+    assert(frames[3][6]==5 && frames[3][9]==0x42 && frames[3][12]==0x400d);
+    for(unsigned i=1;i<16;i+=(i==1?3:2)) {
         assert(frames[i][6]==5 && frames[i+1][6]==QCOM_QRTR_NODE_BROADCAST);
         assert(frames[i][1]==4 && frames[i][9]==(i==1?64:4096) && frames[i][12]!=0x4001);
         for (unsigned j=0;j<13;j++) if(j!=6) assert(frames[i][j]==frames[i+1][j]);
@@ -52,14 +54,14 @@ int main(void){
     linkReceive(NULL,(uint8_t*)msg,52);
     assert(soc_sensor_boot[3]==1 && !soc_sensor_boot[4]);
     assert(!sheng_qrtr_send_data(0x4001,5,16,(uint8_t*)msg,20));
-    assert(count==16 && frames[15][1]==QCOM_QRTR_DATA);
-    assert(!send(NULL,(uint8_t*)frames[2],52) && count==17);
-    assert(!send(NULL,(uint8_t*)frames[1],51) && count==18);
-    fail_at=19;
-    assert(send(NULL,(uint8_t*)frames[1],52)==-1 && count==19);
-    fail_at=21;
-    assert(!send(NULL,(uint8_t*)frames[1],52) && count==21 && soc_sensor_boot[1]==1);
+    assert(count==17 && frames[16][1]==QCOM_QRTR_DATA);
+    assert(!send(NULL,(uint8_t*)frames[2],52) && count==18);
+    assert(!send(NULL,(uint8_t*)frames[1],51) && count==19);
+    fail_at=20;
+    assert(send(NULL,(uint8_t*)frames[1],52)==-1 && count==20);
+    fail_at=22;
+    assert(!send(NULL,(uint8_t*)frames[1],52) && count==22 && soc_sensor_boot[1]==1);
     enable=0;
-    assert(!send(NULL,(uint8_t*)frames[1],52) && count==22);
+    assert(!send(NULL,(uint8_t*)frames[1],52) && count==23);
     puts("PASS QRTR actual locator + six TFTP announcements, client isolation, svc400 add/remove and queue errors");
 }

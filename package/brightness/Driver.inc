@@ -29,17 +29,22 @@
     unsigned lastWake=0, wakes=0, restores=0, writes=0, error=0;
     uint64_t repeatAt=0, desktop=0, lastPublish=0, lastDiag=0;
     unsigned repeats=0, epoch=0;
-    bool bootRestored=false, bootAutoOff=false;
+    bool bootRestored=false, bootAutoOff=false, userChanged=false;
     unsigned lastRaw=0, manualCount=0, resumed=0;
     static int32_t lightSample() {
         if(__atomic_load_n(&native_als_stats[0],__ATOMIC_ACQUIRE)!=2 ||
            __atomic_load_n(&native_als_stats[6],__ATOMIC_ACQUIRE)<=0) return -1;
         return __atomic_load_n(&native_als_stats[8],__ATOMIC_ACQUIRE);
     }
-    static int32_t controlLux() {
-        uint32_t rear[7];
+    unsigned bootSource=0, restoreRequest=0;
+    unsigned dual[3]={};
+    int32_t controlLux() {
+        uint32_t rear[7]={};
         const int32_t front=lightSample();
-        return socDualLux(front,soc_aux_read(4,rear)>0?rear:nullptr);
+        const bool valid=soc_aux_read(4,rear)>0;
+        const int32_t effective=socDualLux(front,valid?rear:nullptr);
+        dual[0]=unsigned(front); dual[1]=valid?rear[3]:~0u; dual[2]=unsigned(effective);
+        return effective;
     }
     void report(bool force) {
         uint64_t now=sheng_als_now_ms();
@@ -56,6 +61,9 @@
         unsigned filter[]={ambient.fast,ambient.slow,unsigned(ambient.pending),transitions,
                            unsigned(now<choice.allowAls?choice.allowAls-now:0)};
         setProperty("SocAmbientFilter",filter,sizeof filter);
+        setProperty("SocDualLight",dual,sizeof dual);
+        unsigned boot[]={unsigned(bootRestored),unsigned(bootAutoOff),unsigned(userChanged),b.saved,earlyReplays,bootSource};
+        setProperty("SocBootBrightness",boot,sizeof boot);
         reportRequests();
         reportBridge();
         if (!blank && writes) publish(level);
@@ -112,13 +120,24 @@
             return;
         }
         if(!displayLive()) {request->setTimeoutMS(100);return;}
-        const unsigned saved=__atomic_load_n(&soc_saved_dbv,__ATOMIC_ACQUIRE);
+        // Only accept one restore per boot. A later backboardd restart must not
+        // overwrite a live manual adjustment or an ALS transition.
+        unsigned saved=__atomic_load_n(&soc_saved_dbv,__ATOMIC_ACQUIRE);
+        const unsigned cached=__atomic_exchange_n(&restoreRequest,0u,__ATOMIC_ACQ_REL);
+        if(!saved && !bootRestored && !userChanged && cached>=SocMinVisible && cached<=2047) {
+            saved=cached;
+            bootSource=2;
+            __atomic_store_n(&soc_saved_dbv,saved,__ATOMIC_RELEASE);
+        }
+        if(saved && !bootSource) bootSource=1;
         if(saved && !bootRestored) {
             bootRestored=true;
-            if(!choice.preferred && (!choice.candidate || !desktop)) {
+            if(!userChanged) {
                 choice.candidate=0;
-                enabled=!bootAutoOff && !__atomic_load_n(&soc_saved_off,__ATOMIC_ACQUIRE);
-                choice.saved(saved,now); save(); restore(saved,now);
+                if(bootSource==1) enabled=!bootAutoOff && !__atomic_load_n(&soc_saved_off,__ATOMIC_ACQUIRE);
+                choice=SocChoice{}; ambient.reset(); firstRise.cancel(); choice.saved(saved,now);
+                if(enabled && bootSource==2) {choice.holding=false; choice.allowAls=now+3000;}
+                save(); restore(saved,now);
             }
         }
         if(lastWake!=gen) {
@@ -158,7 +177,7 @@
             // Do not let a blanking fade or stale wake value replace a saved user choice.
             if (choice.allow(v,now)) {
                 if(!initial || !saved) {
-                    if(!initial) firstRise.settled=true;
+                    if(!initial) {firstRise.settled=true; userChanged=true;}
                     repeats=0;
                     kind=SocManual; epoch=gen; target=v; retries=0;
                     ramp.beginManual(level,v); lastStep=now;

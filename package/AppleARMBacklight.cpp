@@ -450,7 +450,7 @@ public:
         // SpringBoard may only change the single, validated lift preference above.
         if(!strcmp(name,"SpringBoard"))return kIOReturnNotPermitted;
         const bool prefs=!strcmp(name,"Preferences");
-        if(prefs || dictionary->getObject("SocAutoBrightness") || dictionary->getObject("SocManualSlider") || dictionary->getObject("SocAlsMatch")) {
+        if(prefs || dictionary->getObject("SocRestoreLevel") || dictionary->getObject("SocAutoBrightness") || dictionary->getObject("SocManualSlider") || dictionary->getObject("SocAlsMatch")) {
             if(dictionary->getCount()!=1 || (!prefs && strcmp(name,"backboardd")) ||
                !socBrightnessClient(prefs)) return kIOReturnNotPermitted;
             if(OSNumber *v=OSDynamicCast(OSNumber,dictionary->getObject("SocAutoBrightness"))) {
@@ -460,6 +460,13 @@ public:
                 return kIOReturnSuccess;
             }
             if(!prefs) {
+                if(OSNumber *saved=OSDynamicCast(OSNumber,dictionary->getObject("SocRestoreLevel"))) {
+                    if(saved->unsigned64BitValue()<SocMinVisible || saved->unsigned64BitValue()>2047)
+                        return kIOReturnBadArgument;
+                    __atomic_store_n(&restoreRequest,saved->unsigned32BitValue(),__ATOMIC_RELEASE);
+                    request->setTimeoutMS(1);
+                    return kIOReturnSuccess;
+                }
                 if(OSNumber *match=OSDynamicCast(OSNumber,dictionary->getObject("SocAlsMatch"))) {
                     if(match->unsigned64BitValue()>1) return kIOReturnBadArgument;
                     return setProperty("SocAlsMatch",match) ? kIOReturnSuccess : kIOReturnError;
@@ -568,7 +575,7 @@ void sheng_backlight_display(bool on) {
 
 extern "C" void soc_restore_dbv(unsigned packed) {
     const unsigned value=packed&2047u;
-    if(value<8 || value>2047 || __atomic_load_n(&soc_user_dbv,__ATOMIC_ACQUIRE)) return;
+    if(value<8 || value>2047) return;
     __atomic_store_n(&soc_saved_off,unsigned((packed&SocOff)!=0),__ATOMIC_RELEASE);
     __atomic_store_n(&soc_saved_dbv,value,__ATOMIC_RELEASE);
     ShengBacklight *bl=__atomic_load_n(&gBacklightInstance,__ATOMIC_ACQUIRE);

@@ -29,6 +29,9 @@ static NSString *socExtractCommand(id prop,NSString *key,unsigned *out) {
 }
 #ifndef SOC_LIGHT_TEST
 static dispatch_queue_t socLightQueue;
+#endif
+#include "Persist.inc"
+#ifndef SOC_LIGHT_TEST
 static unsigned socSliderSequence;
 // Match the dictionary used by the 24A446 ambient-light-sensor query.
 // No override, persistent cache edit or ad-hoc default capability.
@@ -73,6 +76,7 @@ static void socForward(id prop,NSString *key) {
                 rc=IORegistryEntrySetCFProperty(service,(__bridge CFStringRef)name,(__bridge CFTypeRef)@(value));
                 if(rc!=KERN_SUCCESS) {IOObjectRelease(service);service=MACH_PORT_NULL;}
             }
+            if(!rc) socCacheAfterChange();
             if(!hint || (rc && errors++<3)) NSLog(@"[SocratesLight] %@=%u rc=%x",name,value,(unsigned)rc);
         }
     });
