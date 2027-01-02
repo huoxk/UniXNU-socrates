@@ -72,6 +72,20 @@ c=once(c,'                if (wantL3 > l3Cur) {','''                if(socUseL3(
                 __atomic_store_n(&socMem[7],gL3Levels.khz[wantL3],__ATOMIC_RELAXED);
                 if (wantL3 > l3Cur) {''')
 c=once(c,'volatile uint32_t socPerfCpu[24];','volatile uint32_t socPerfCpu[24]; volatile uint32_t socMem[8], socRail[12];')
+c=once(c,'void governorThread(void *, wait_result_t) {', '''static void socRaiseL3(uint32_t cpuKHz) {
+    if (!gL3.va || gL3.voted < 0 || !gL3Levels.count) return;
+    const uint32_t khz = FUXI_MEMLAT(fuxi_memlat_l3_gold, cpuKHz);
+    if (khz <= gL3.votedKHz) return;
+    unsigned at = 0;
+    while (at + 1 < gL3Levels.count && gL3Levels.khz[at] < khz) ++at;
+    setL3Level(at);
+}
+void governorThread(void *, wait_result_t) {''')
+c=once(c,'            if (want > cur[d]) {', '''            if (want > cur[d]) {
+                if (d == 2u) {
+                    const uint32_t primeKHz = want < l.count ? l.khz[want] : l.boostKHz;
+                    socRaiseL3(primeKHz);
+                }''')
 c=once(c,'#include <IOKit/IOService.h>',(OUT/'memlat.inc').read_text()+'\n#include <IOKit/IOService.h>')
 # Separate the short fuxi touch floor from the existing HID power/idle policy.
 c=once(c,'    uint32_t hidCount = hidActivity();','''    uint32_t hidCount = hidActivity();

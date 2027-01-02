@@ -23,5 +23,5 @@ int main(){
     assert(vote(1000).want==1);
     i.gpu_mc=60000;
     i.active=i.busy_active=false; i.span_active=0; i.quiet_ns=100000000;
-    assert(vote(1000).rested && vote(1000).want==1);
+    assert(vote(0).rested && vote(0).want==1 && !vote(1000).rested && vote(1000).want==4);
 }

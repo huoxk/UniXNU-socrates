@@ -35,4 +35,55 @@ def integrate():
         assert b'_sheng_walt_account' in (K/obj.name).read_bytes()
         new[new.index(str(obj))]=str(K/obj.name)
         print('PASS demand scheduler',name,flush=True)
+    # Hook CoreAnimation work_interval_ctl (ops 6..8) into sheng_walt_frame (fuxi 1a15eeb + c8d6816).
+    wi_obj = d_xnu / 'bsd/DEVELOPMENT/sys_work_interval.o'
+    wi_info = json.loads(Path(str(wi_obj) + '.json').read_text().strip().rstrip(','))
+    wi_src = Path(wi_info['file'])
+    wi_text = wi_src.read_text()
+    wi_text = once(wi_text, 'int\nwork_interval_ctl(', 'extern void sheng_walt_frame(bool done, uint64_t start, uint64_t deadline, uint32_t create_flags);\n\nint\nwork_interval_ctl(')
+    wi_text = once(wi_text, '''\tcase 6:
+\tcase 7:
+\tcase 8:
+\t\tif (uap->arg == USER_ADDR_NULL || uap->work_interval_id == 0) {
+\t\t\treturn EINVAL;
+\t\t}
+\t\tbreak;''', '''\tcase 6:
+\tcase 7:
+\tcase 8: {
+\t\tstruct {
+\t\t\tuint64_t wi_id, instance_id, start, finish, deadline, complexity;
+\t\t\tuint32_t create_flags, reserved32;
+\t\t\tuint64_t reserved[5];
+\t\t} instance;
+\t\tstatic uint64_t last_instance;
+\t\tif (uap->arg == USER_ADDR_NULL || uap->work_interval_id == 0 || uap->len < sizeof(instance)) {
+\t\t\treturn EINVAL;
+\t\t}
+\t\tif ((error = copyin(uap->arg, &instance, sizeof(instance)))) {
+\t\t\treturn error;
+\t\t}
+\t\tif (uap->operation == 6) {
+\t\t\tinstance.instance_id = os_atomic_inc(&last_instance, relaxed);
+\t\t\tif ((error = copyout(&instance.instance_id, uap->arg + 8, sizeof(instance.instance_id)))) {
+\t\t\t\treturn error;
+\t\t\t}
+\t\t}
+\t\tsheng_walt_frame(uap->operation == 8, instance.start, instance.deadline, instance.create_flags);
+\t\tbreak;
+\t}''')
+    wi_mod = K / wi_src.name
+    wi_mod.write_text(wi_text)
+    it = iter(wi_info['arguments'])
+    wi_cmd = []
+    for arg in it:
+        if arg in ('-o', '-MT', '-MF', '-MJ', '-MQ'): next(it)
+        elif arg not in ('-MD', '-MP', '-MMD'): wi_cmd.append(str(wi_mod) if arg == str(wi_src) else arg)
+    assert wi_cmd.count(str(wi_mod)) == 1 and new.count(str(wi_obj)) == 1
+    run(wi_cmd + ['-iquote', str(wi_src.parent), '-o', str(K / wi_obj.name)], cwd=wi_info['directory'])
+    assert b'_sheng_walt_frame' in (K / wi_obj.name).read_bytes()
+    new[new.index(str(wi_obj))] = str(K / wi_obj.name)
+    # Link FuxiLlcc.o (SM8550 LLCC 5 MB CPU slice, fuxi 04cc33c).
+    assert (K / 'FuxiLlcc.o').is_file()
+    new.append(str(K / 'FuxiLlcc.o'))
+    print('PASS fuxi work_interval frame hook and FuxiLlcc.o linked', flush=True)
 integrate()

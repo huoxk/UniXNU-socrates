@@ -4,6 +4,11 @@
 #include "upstream/FuxiCpuDcvs.h"
 struct mock_thread {uint64_t id; int state,base_pri;};
 using thread_t=mock_thread*;
+using spl_t=int;
+static thread_t g_cur_thread=nullptr;
+thread_t current_thread(){return g_cur_thread;}
+spl_t splsched(){return 0;}
+void splx(spl_t){}
 struct core {int cpu_id;} cp={7};
 core *current_processor(){return &cp;}
 uint64_t thread_tid(thread_t t){return t->id;}
@@ -44,4 +49,12 @@ int main(){
  tick+=win;sheng_walt_account(&a,tick);assert(soc_big(&a));
  sheng_walt_cpu_scale[7]=700;
  tick+=win;sheng_walt_account(&a,tick);assert(!soc_big(&a));
+ // fuxi CA_CLIENT frame-thread -> prime core from first frame; non-CA_CLIENT ignored
+ mock_thread app={55,0,31}, comp={56,0,31};
+ g_cur_thread=&comp;
+ sheng_walt_frame(false, tick, tick+8333333, 0x2u << 28);
+ assert(!soc_big(&comp));
+ g_cur_thread=&app;
+ sheng_walt_frame(false, tick, tick+8333333, 0x3u << 28);
+ assert(soc_big(&app));
 }

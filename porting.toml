@@ -236,28 +236,35 @@ result = "原版及已应用边缘手势补丁的 HID 源码均通过 arm64e 对
 
 [[area]]
 id = "gpu"
-status = "planned"
+status = "implemented"
 components = ["Adreno740", "NativeMetal"]
 paths = [
   "scripts/build-adreno740-kits.py",
   "package/GpuMemoryPool.cpp",
   "package/ShengDpu9Backend.cpp",
   "package/tests/sheng_dpu9_backend_host.cpp",
+  "development/performance/*",
 ]
 inputs = ["Redmi K60 Pro（socrates）板级配置。"]
-configuration = ["scripts/build-adreno740-kits.py"]
-procedure = ["按仓库 README 整理板级输入。"]
+configuration = ["scripts/build-adreno740-kits.py", "development/performance/README.md"]
+procedure = ["在 development/performance 目录运行宿主机单元测试，并在实机上通过 read-perf.py 验证 GPU DCVS、VBlank、WALT、L3、DDR/LLCC BCM 投票与 SMEM 603 SHUB 频表。"]
 findings = ["保留日常版 socrates-canvas=1、dpu-scanout=0 和 dpu-ubwc=2。参数不代表硬件直出已经启用。",
   "保存本机 GPU 构建配置改动。",
-  "GPU 内存池避开从 0xd0000000 起的 0x70000 字节，和 ADT 的音频、显示及 FastRPC 预留范围一致。"]
-completion = ["核对 NativeMetal 与显示版本。"]
-limits = ["本仓库整理后尚未重新构建或实测。"]
-next_action = ["核对 NativeMetal 与显示版本。"]
+  "GPU 内存池避开从 0xd0000000 起的 0x70000 字节，和 ADT 的音频、显示及 FastRPC 预留范围一致。",
+  "已移植 UniXNU-fuxi 的 GPU DCVS（msm_devfreq_active + simple_ondemand + IFPC 轻负载恢复 + gmuHealthy）、INTF1 TEAR RD_PTR VBlank 截止提频、CoreAnimation 应用帧主线程直跑超大核（WORK_INTERVAL_TYPE_CA_CLIENT = 0x3 << 28）、L3 随超大核同步抬频、SM8550 LLCC 5 MB CPU 切片（error=0, banks=4, slice 1 active）、以及 DDR/LLCC 独立 BCM 投票与 AOP/QMP/GCC 0xf7/SMEM 603（0x1a8）实频回读。"]
+completion = ["将 development/performance 的增量片段整理接入正式自动打包流程，并核对 NativeMetal 与显示版本。"]
+limits = ["GCC 0xf7 测点为 MEMNOC/SHUB 互连时钟，AOP 未分类记录无独立 LLCC 阵列驻留计数；正式自动打包集成尚未完成。"]
+next_action = ["将 development/performance 片段合入正式打包流程并核对 NativeMetal 与显示版本。"]
 
 [[area.evidence]]
 kind = "source"
 reference = "scripts/build-adreno740-kits.py"
 result = "保存本机 GPU 构建配置改动。"
+
+[[area.evidence]]
+kind = "source"
+reference = "development/performance/README.md"
+result = "实机验证 DDR 驻留（1555–4224 MHz）、GCC 0xf7（466.5–1066 MHz）与 SMEM 603 SHUB 频表 100% 命中、LLCC slice 1（5120 KB, 4 banks）激活、CA_CLIENT 帧首帧直上 X3、L3 快速抬频与 GPU 空闲唤醒提频均正常工作；宿主机单元测试全部通过。"
 
 [[area]]
 id = "network"

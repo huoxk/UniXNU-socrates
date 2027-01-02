@@ -8,7 +8,7 @@ b=h.index('    if (out.want > top) {',a)
 h=h[:a]+"""
     out.want = level;
     out.reason = level > in->cur ? 2u : 3u;
-    if (!in->span_active && in->quiet_ns >= cfg->idle_ns) {
+    if (!in->span_active && in->quiet_ns >= cfg->idle_ns && !boostMHz) {
         out.want = cfg->floor;
         out.reason = 4u;
         out.rested = true;
@@ -36,14 +36,68 @@ b=p.index('    uint64_t empty =',a)
 p=p[:a]+'static void socWakeGovernor(uint64_t now) {\n'+p[b:]
 p=once(p,'bool waitForGpuDemand(', (OUT/'deadline.inc').read_text()+'\nbool waitForGpuDemand(')
 p=p.replace('gDcvsDisplayWake = cfg.display_wake;', '__atomic_store_n(&gDcvsDisplayWake,cfg.display_wake,__ATOMIC_RELAXED);').replace('!eligible || !gDcvsDisplayWake','!eligible || !__atomic_load_n(&gDcvsDisplayWake,__ATOMIC_RELAXED)')
-p=once(p,'ShengGpuDcvsState dcvsState = {};','''ShengGpuDcvsState dcvsState = {};
+p=once(p,'bool gpuVote(unsigned level) {','''extern "C" void fuxi_llcc_start(void);
+bool gmuHealthy() {
+    uint32_t sysReset = 1u, hfiStatus = 0u, g2hInfo = 0u;
+    if (gColdDevice.io.read32(gColdDevice.io.cookie, ShengGmuCore, kGmuSysReset, &sysReset) ||
+        gColdDevice.io.read32(gColdDevice.io.cookie, ShengGmuCore, kGmuHfiStatus, &hfiStatus) ||
+        gColdDevice.io.read32(gColdDevice.io.cookie, ShengGmuCore, kG2hInfo, &g2hInfo)) {
+        return false;
+    }
+    return sysReset == 0u && (hfiStatus & 1u) != 0u && (g2hInfo & (1u << 23)) == 0u;
+}
+bool gpuVote(unsigned level) {''')
+p=once(p,'const bool ok = !(AdrenoHfiExchange(', 'const bool ok = gmuHealthy() && !(AdrenoHfiExchange(')
+p=once(p,'ShengGpuDcvsState dcvsState = {};','''fuxi_llcc_start();
+    ShengGpuDcvsState dcvsState = {};
     ShengGpuDevfreq loadWindow = {};
     unsigned demandLevel = cur;
+    uint64_t lightNs = 0;
     __atomic_store_n(&socDeadlineCall, thread_call_allocate(socDeadline, nullptr), __ATOMIC_RELEASE);''')
+p=once(p,'        if (active) {\n            idleSince = t;\n            if (idle) {\n                idle = false;\n                if (cfg.allow_boost) {\n                    wakeEnd = t + wakeAbs;\n                    native_gpu_dcvs[14] = native_gpu_dcvs[14] + 1;\n                }\n            }\n        }','''        if (active) {
+            uint64_t idleNs = 0;
+            if (t > idleSince) absolutetime_to_nanoseconds(t - idleSince, &idleNs);
+            if (cfg.allow_boost && idleNs > 50000000ull) {
+                uint64_t hold = 0;
+                nanoseconds_to_absolutetime(50000000ull, &hold);
+                __atomic_store_n(&socBoostMHz, 2u * kGpuMHz[cur <= kGpuTop ? cur : kGpuTop], __ATOMIC_RELEASE);
+                __atomic_store_n(&socBoostEnd, t + hold, __ATOMIC_RELEASE);
+                native_gpu_dcvs[14] = native_gpu_dcvs[14] + 1;
+            }
+            idleSince = t;
+            idle = false;
+        }''')
+p=once(p,'''        if (ifpcFlag(kIfpcFlagEnabled) && ifpcFlag(kIfpcFlagLoadKeepalive)) {
+            const uint32_t gpuBusyNowPm = sumNs ? (uint32_t)(sumBusy * 1000ull / sumNs) : 0u;
+            const bool pausedNow = ifpcFlag(kIfpcFlagPaused);
+            const bool wantPause = sheng_gpu_ifpc_should_pause(
+                cur, cfg.floor, gpuBusyNowPm, activeGpuRender ? 1 : 0,
+                panelOff ? 1 : 0, quietNs, pausedNow ? 1 : 0) != 0;
+            if (wantPause && !pausedNow) ifpcPauseForLoad();
+            else if (!wantPause && pausedNow) ifpcResumeFromLoad();
+        }''','''        {
+            const uint32_t gpuBusyNowPm = loadWindow.busy_pm;
+            const bool ifpcActiveRender = activeGpuRender && gpuBusyNowPm >= SHENG_GPU_IFPC_LIGHT_BUSY_PM;
+            if (!panelOff && !ifpcActiveRender && cur <= SHENG_GPU_IFPC_LIGHT_MAX_LEVEL &&
+                gpuBusyNowPm < SHENG_GPU_IFPC_LIGHT_BUSY_PM) {
+                if (lightNs < SHENG_GPU_IFPC_RESUME_LIGHT_NS) lightNs += ns;
+            } else {
+                lightNs = 0;
+            }
+            if (ifpcFlag(kIfpcFlagEnabled) && ifpcFlag(kIfpcFlagLoadKeepalive)) {
+                const bool pausedNow = ifpcFlag(kIfpcFlagPaused);
+                const bool wantPause = sheng_gpu_ifpc_should_pause_ex(
+                    cur, cfg.floor, gpuBusyNowPm, ifpcActiveRender ? 1 : 0,
+                    panelOff ? 1 : 0, quietNs, lightNs, pausedNow ? 1 : 0) != 0;
+                if (wantPause && !pausedNow) ifpcPauseForLoad();
+                else if (!wantPause && pausedNow) ifpcResumeFromLoad();
+            }
+        }''')
 p=once(p,'sheng_gpu_sleep_quiesce();\n                cur','''soc_gpu_wait_end();
                 __atomic_store_n(&socBoostEnd,0ull,__ATOMIC_RELEASE);
                 loadWindow = {};
                 demandLevel = 1;
+                lightNs = 0;
                 sheng_gpu_sleep_quiesce();
                 cur''')
 p=once(p,'const ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &dcvsIn, &dcvsState);','''if (loadWindow.ns + ns >= SHENG_GPU_POLL_NS)
@@ -57,7 +111,10 @@ exec((OUT/'gpu_stats.py').read_text(),globals())
 (K/'GpuPowerProbe.cpp').write_text(p)
 dirs=['drivers/Adreno740','kits/ArmSmmu4K','kits/AdrenoFirmware','kits/AdrenoPM4','kits/Sm8550Platform']
 flags=tuple(x for d in dirs for x in ('-I',str(TREE/d)))
-compile_cpp(K/'GpuPowerProbe.cpp',K/'GpuPowerProbe.o',extra=flags+('-iquote',str(kits)))
+shutil.copyfile(OUT/'GpuIfpc.h', K/'GpuIfpc.h')
+shutil.copyfile(OUT/'FuxiLlcc.cpp', K/'FuxiLlcc.cpp')
+compile_cpp(K/'FuxiLlcc.cpp', K/'FuxiLlcc.o', extra=('-iquote', str(K), '-iquote', str(kits)))
+compile_cpp(K/'GpuPowerProbe.cpp',K/'GpuPowerProbe.o',extra=flags+('-iquote',str(K),'-iquote',str(kits)))
 gop=TREE/'drivers/GopFramebuffer'
 s=(gop/'NativeLegacyDisplay.cpp').read_text()
 s=once(s,'extern "C" void sheng_gpu_note_display_wait','extern "C" void soc_gpu_wait_end(void);\nextern "C" void sheng_gpu_note_display_wait')
