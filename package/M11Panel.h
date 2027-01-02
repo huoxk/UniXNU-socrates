@@ -18,6 +18,11 @@ struct M11Panel {
         unsigned ctrl=io.read(4);
         if ((ctrl&0x1f7)!=0x1f5 || (io.read(0x84)&0x1000f)!=4 ||
             (io.read(0x11c)&0x3f)!=0x3f || (io.read(0x120)&0x10000)) return -2;
+        // Wait up to one 120 Hz frame (~9 ms) for the DSI0 CMD-DMA / MDP_BUSY valley.
+        for (int w = 0; w < 180; ++w) {
+            if (!(io.read(0x3c) & 0xc0000000u) && !io.read(0x15c) && !(io.read(8) & 31)) break;
+            io.delay(50);
+        }
         const unsigned dma=io.read(0x3c), length=io.read(0x4c);
         if ((dma&0xc0000000u) || io.read(0x15c) || (io.read(8)&31)) return 1;
         // Clear only DMA_DONE. Preserve interrupt enables, never ack MDP frames.

@@ -79,24 +79,64 @@ struct SocFirstRise {
         return v;
     }
 };
+static inline uint32_t socIsqrt32(uint32_t x) {
+    uint32_t res = 0u, bit = 1u << 30;
+    while (bit > x) bit >>= 2;
+    while (bit != 0u) {
+        if (x >= res + bit) {
+            x -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    return res;
+}
 struct SocRamp {
     unsigned from=0,to=0,steps=0,pos=0;
-    void begin(unsigned current,unsigned goal) {
+    uint32_t pFrom=0,pTo=0;
+    bool active=false;
+    void setup(unsigned current,unsigned goal,unsigned count) {
         from=current; to=goal; pos=0;
+        pFrom=socIsqrt32(current<<16);
+        pTo=socIsqrt32(goal<<16);
         unsigned distance=current>goal ? current-goal : goal-current;
-        // Ease across successful writes, with slower dimming.
-        unsigned count=goal>current ? 28+distance/38 : 38+distance/30;
         steps=distance<count?distance:count;
+        active=steps>1;
+    }
+    void begin(unsigned current,unsigned goal) {
+        unsigned distance=current>goal ? current-goal : goal-current;
+        // Perceptual Gamma ~2.0 ramp at 8 ms/step (120 Hz): ~0.7..1.5 s smooth transition.
+        unsigned count=goal>current ? 72+distance/24 : 96+distance/20;
+        setup(current,goal,count);
+    }
+    void beginManual(unsigned current,unsigned goal) {
+        unsigned distance=current>goal ? current-goal : goal-current;
+        if (distance<=48u) {
+            from=current; to=goal; pos=0; steps=1; active=false;
+            return;
+        }
+        // Fast, responsive 120 Hz perceptual transition for large manual jumps (~128..176 ms).
+        unsigned count=14u+distance/256u;
+        if (count>22u) count=22u;
+        setup(current,goal,count);
     }
     unsigned next() const {
-        if(pos+1>=steps) return to;
+        if(!active || pos+1>=steps) return to;
         const unsigned x=(pos+1)*1024/steps;
         const unsigned ease=(x*x*(3072-2*x)+(1u<<19))>>20;
-        return (from*(1024-ease)+to*ease+512)/1024;
+        const int64_t dp=(int64_t)pTo-(int64_t)pFrom;
+        const uint64_t p=(uint64_t)((int64_t)pFrom+(dp*(int64_t)ease+512)/1024);
+        unsigned v=(unsigned)((p*p+32768ull)>>16);
+        const unsigned lo=from<to?from:to, hi=from<to?to:from;
+        return v<lo?lo:(v>hi?hi:v);
     }
     bool advance() {
         if(pos<steps) ++pos;
-        return pos<steps;
+        const bool more=pos<steps;
+        if(!more) active=false;
+        return more;
     }
 };
 // Private to the M11 work loop. Only settled manual changes and pre-sleep

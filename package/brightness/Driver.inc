@@ -29,7 +29,7 @@
     unsigned lastWake=0, wakes=0, restores=0, writes=0, error=0;
     uint64_t repeatAt=0, desktop=0, lastPublish=0, lastDiag=0;
     unsigned repeats=0, epoch=0;
-    bool bootRestored=false;
+    bool bootRestored=false, bootAutoOff=false;
     unsigned lastRaw=0, manualCount=0, resumed=0;
     static int32_t lightSample() {
         if(__atomic_load_n(&native_als_stats[0],__ATOMIC_ACQUIRE)!=2 ||
@@ -75,7 +75,15 @@
         unsigned gen=__atomic_load_n(&gUiEpoch,__ATOMIC_ACQUIRE);
         const unsigned command=__atomic_exchange_n(&modeReq,0u,__ATOMIC_ACQ_REL);
         if(command) reportBridge();
-        // The OS replays its default mode before restoration on boot.
+        // Backboard can replay the saved off preference before SpringBoard.
+        // A startup default of "on" must not erase an explicit off preference.
+        if(!desktop && command==1) {
+            bootAutoOff=true;
+            enabled=false;
+            save();
+            report(true);
+        }
+        if(command && desktop) bootAutoOff=false;
         if(command && desktop && (command==2)!=enabled) {
             cancelNarrow();
             firstRise.cancel();
@@ -109,7 +117,7 @@
             bootRestored=true;
             if(!choice.preferred && (!choice.candidate || !desktop)) {
                 choice.candidate=0;
-                enabled=!__atomic_load_n(&soc_saved_off,__ATOMIC_ACQUIRE);
+                enabled=!bootAutoOff && !__atomic_load_n(&soc_saved_off,__ATOMIC_ACQUIRE);
                 choice.saved(saved,now); save(); restore(saved,now);
             }
         }
@@ -153,6 +161,7 @@
                     if(!initial) firstRise.settled=true;
                     repeats=0;
                     kind=SocManual; epoch=gen; target=v; retries=0;
+                    ramp.beginManual(level,v); lastStep=now;
                     __atomic_store_n(&gLuxPending,0ull,__ATOMIC_RELEASE);
                     lastRaw=input; ++manualCount; ambient.reset();
                     choice.manual(v,now,controlLux(),!initial || v==2047);
@@ -199,25 +208,25 @@
             __atomic_load_n(&native_legacy_panel_off,__ATOMIC_ACQUIRE)) {
             request->setTimeoutMS(50);return;
         }
-        if(kind==SocAuto && __atomic_load_n(&gRequest,__ATOMIC_ACQUIRE)) {
+        if((kind==SocAuto || (kind==SocManual && ramp.active)) && __atomic_load_n(&gRequest,__ATOMIC_ACQUIRE)) {
             request->setTimeoutMS(1);return;
         }
-        // A busy DSI host can miss several 16 ms ticks. Interpolate by
-        // elapsed time, bounded so a single late frame cannot jump to the end.
+        // A busy DSI host can miss a 16 ms tick. Catch up by at most one step so
+        // perceptual transitions never jump across visible brightness stairs.
+        const bool ramping=(kind==SocAuto) || (kind==SocManual && ramp.active);
         SocRamp trial=ramp;
-        if(kind==SocAuto && now>=lastStep+32) {
-            const unsigned extra=now-lastStep>=48?2u:1u;
-            for(unsigned i=0;i<extra && trial.pos+1<trial.steps;++i) trial.advance();
+        if(ramping && now>=lastStep+32 && trial.pos+1<trial.steps) {
+            trial.advance();
         }
-        const unsigned next=kind==SocAuto?trial.next():target;
-        const bool skip=kind==SocAuto && next==level && writes;
+        const unsigned next=ramping?trial.next():target;
+        const bool skip=ramping && next==level && writes;
         DsiWriter io;
         const int rc=skip?0:panel.send(io,next);
         native_backlight_stats[9]=rc;
         if(rc) {
             error=unsigned(rc);
-            if((rc==1 || rc==-2 || rc==-3) && retries++<180) {request->setTimeoutMS(17);return;}
-            bump(5);target=0;kind=0;report(true);return;
+            if((rc==1 || rc==-2 || rc==-3) && retries++<180) {request->setTimeoutMS(3);return;}
+            bump(5);target=0;kind=0;ramp.active=false;report(true);return;
         }
         error=0; retries=0; level=next;
         if(!firstRise.settled && level>peakApplied) peakApplied=level;
@@ -225,9 +234,11 @@
         if(!skip) {++writes; bump(15);}
         if(kind==SocRestore) ++restores;
         bool again=false;
-        if(kind==SocAuto) {
-            if(!skip) ++appliedAls;
-            choice.acceptAuto(level);
+        if(ramping) {
+            if(kind==SocAuto) {
+                if(!skip) ++appliedAls;
+                choice.acceptAuto(level);
+            }
             ramp=trial; lastStep=now; again=ramp.advance();
         }
         if(!again) {
@@ -235,7 +246,7 @@
             if(!repeats) kind=0;
         }
         report(!again && (repeats || !choice.candidate));
-        if(again) request->setTimeoutMS(16);
+        if(again) request->setTimeoutMS(8);
     }
     static void requestFired(OSObject *owner,IOTimerEventSource *) {
         static_cast<ShengBacklight *>(owner)->service(sheng_als_now_ms());

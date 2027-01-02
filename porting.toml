@@ -186,7 +186,8 @@ findings = ["E16M6 实机确认键盘地球键位置恢复正常。1440×3200 �
   "E16JD 实机确认屏幕旋转，E16JF 实机确认听筒通话遮挡熄屏、移开亮屏。SpringBoard 读取 SocAccelerometer 和 SocCallProximity。免提和蓝牙仅验证主机判断逻辑。",
   "E16JO 测试镜像在 SSC 确认 pickup 订阅后停止熄屏连续加速度采样。三次拿起均在 DSP 事件后通过姿态判断，静置时采样计数保持不变。当时开关同步返回 0xe00002e2。",
   "E16JQ-L10n 实机确认显示与亮度页面有抬起唤醒开关，中文显示恢复。关闭后的底层订阅、重启保持和待机功耗尚未实测。",
-  "SocratesUI.m 增加 InCallService 加载分支与 CallRoute.inc 切换听筒/免提，Proximity.h 联动免提状态避免遮挡误熄屏，ShengQrtr.c 为 ADSP 注册 QMI_SERVREG_NOTIF 0x42:b401。"]
+  "SocratesUI.m 增加 InCallService 加载分支与 CallRoute.inc 切换听筒/免提，Proximity.h 联动免提状态避免遮挡误熄屏，ShengQrtr.c 为 ADSP 注册 QMI_SERVREG_NOTIF 0x42:b401。",
+  "实机验证：M11Panel.h 增加最多 9 ms 的 120 Hz DSI0 空闲窗口短轮询（50 us 步进）与 3 ms 非同频重试（writes 命中率由 12% 恢复至 875 次零错误）；Brightness.h/Driver.inc 将自动与大跨度手动调光改为 8 ms 步进的人眼感知 Gamma 2.0 曲线，并修复开机 bootAutoOff 持久化（关闭自动亮度后 enabled=0 彻底生效）。"]
 completion = ["主机检查亮度映射、自动调光、滑块回跳及息屏恢复。"]
 limits = ["仓库整合版尚未完整构建或刷机。冷启动首次打开应用瞬间变亮的问题尚未确认解决。"]
 next_action = ["从本仓库干净构建并复测开关、滑块、满亮度重启与应用首次启动。"]

@@ -143,7 +143,8 @@ static bool socBrightnessClient(bool prefs) {
     const int rc=vn_getpath(vp,path,&n);
     vnode_put(vp);
     if(rc) return false;
-    if(prefs) return !strcmp(path,"/Applications/Preferences.app/Preferences");
+    if(prefs) return !strcmp(path,"/Applications/Preferences.app/Preferences") ||
+                     !strcmp(path,"/System/Applications/Preferences.app/Preferences");
     return !strcmp(path,"/usr/libexec/backboardd") ||
            !strcmp(path,"/private/var/ngpu/light/libexec/backboardd");
 }
