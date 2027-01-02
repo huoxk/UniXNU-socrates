@@ -13,8 +13,8 @@ Hardware observations below come from local development builds. The public sourc
 | Feature | Status | Details |
 | --- | --- | --- |
 | Boot | ✅ Tested | Reached the iOS Home Screen on the device. |
-| GPU | ✅ Available | Wallpaper and Liquid Glass work. Some animations still stutter. Development builds support single-layer DPU scanout. Multi-layer composition is unfinished. The public configuration disables direct scanout by default. |
-| Internal display | ✅ Tested | M11 OLED backlight, brightness control after display wake, and 120 Hz refresh. |
+| GPU | ✅ Tested | Wallpaper, Liquid Glass, dynamic GPU/DDR/LLCC DVFS, 5 MB LLCC CPU slice, CA frame prime routing, L3 fast-raise, zero-copy scanout (96%–98%), and UBWC 4.0 (99.92%, 0 errors) are verified on device. Multi-layer DPU composition remains single-layer. |
+| Internal display | ✅ Tested | M11 OLED 120 Hz refresh with DSI idle-valley polling, perceptual Gamma 2.0 manual/auto ramps, and wake restore. |
 | Storage | ✅ Tested | Native UFS root booted. Experimental parallel reads are disabled by default and await hardware testing. |
 | Touch | ✅ Tested | Goodix touchscreen. |
 | USB-C | ✅ Tested | USB 2.0 device connection to a Mac. Reconnection from the public build and USB host mode remain unverified. |
@@ -27,7 +27,8 @@ Hardware observations below come from local development builds. The public sourc
 | Ambient light | ✅ Tested | Auto-brightness combines front and rear sensor readings. The system toggle and manual adjustment work. See [per-device inputs and UI integration](BUILDING.md#环境光和自动亮度). |
 | Cellular | ✅ Tested | Dual-SIM 5G/4G registration, IPA v5.5 mobile data, SMS, and call audio (earpiece, speakerphone toggle, microphone, post-call recording, DTMF keypad tones) work on development builds. SIM 1 VoNR, VoLTE (pure 4G call + data), volatile 5G/4G switching, and 4G signal bars are verified on device. Baseband reports SMS-over-IMS ready; SIM 2 IMS and calls remain untested. |
 | Standby power | 🟡 Partial | iOS S3 deep sleep (`platform-sleep=1`) works: ADSP/AOP IPCC wakes are masked so only the modem, power key, mobile data and Wi-Fi wake the SoC (single sleeps of 70 s+ measured). Overnight drain is being re-measured. |
-| Hardware video decode | 🚧 In development | The Socrates VPU firmware input has not been pinned. |
+| Hardware video decode | ✅ Tested | Qualcomm Iris VPU (`QcomIris`) with `VideoToolbox` sandbox grant works on device: Safari web H.264 hardware decode plays smoothly with zero dropped frames (`451/452` frames, `dropped=0`) and native H.264 / HEVC (`hvc1`) / VP9 / AV1 capability reporting. |
+| Thermal | ✅ Tested | PMK8550 ADC5 10-channel board thermistors (`xo_therm`, `skin_mc`), `xo-therm` 78/80 °C hysteresis, and DDR `mem_tsens` throttling policy are active on device. |
 
 ## Build
 
