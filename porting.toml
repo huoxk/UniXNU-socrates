@@ -435,11 +435,18 @@ result = "手动预检使用 actions/checkout@v7 检出设备仓库，保留 per
 
 [[area]]
 id = "diagnostics"
-status = "planned"
+status = "implemented"
 components = ["QcomIris"]
-paths = ["package/BootLog.c", "package/BootWatchdogPolicy.c", "reports/*"]
+paths = [
+  "package/BootLog.c",
+  "package/BootWatchdogPolicy.c",
+  "package/VideoToolboxProbe.cpp",
+  "patches/xnu-12377/fuxi-vt-kobj-grant.patch",
+  "drivers/QcomIris",
+  "reports/*",
+]
 inputs = ["Redmi K60 Pro（socrates）板级配置。"]
-configuration = ["package/BootLog.c"]
+configuration = ["package/BootLog.c", "package/VideoToolboxProbe.cpp"]
 procedure = ["按仓库 README 整理板级输入。"]
 findings = ["移除继承的平板测试报告，设备日志留在 Git 之外。",
   "保留持久日志和诊断源码。",
@@ -447,7 +454,8 @@ findings = ["移除继承的平板测试报告，设备日志留在 Git 之外�
   "E16IA 的 [haptics] 增加探测次数、失败阶段、配置采样、轻触与长按计数，以及驱动码回读匹配次数。",
   "BootLog 增加 [brightness] 的手动亮度、自动模式与校验字段，并记录光感启动条件、传感器服务和 M11 刷新状态。",
   "E16JF 的 BootLog 增加 [sensors] prox1031 原始事件与各辅助传感器的启停、拒收和采样计数。可结合 SpringBoard 的 [SocProx] 区分距离变化和听筒路由判断。",
-  "BootWatchdogPolicy.c 启用 wifi-aspm=1 native-ufs-ah8=15 armcpu-psci-idle=2 armcpu-edge=1 platform-sleep=1 并禁用崩溃循环守护进程 com.apple.aonsensed。"]
+  "BootWatchdogPolicy.c 启用 wifi-aspm=1 native-ufs-ah8=15 armcpu-psci-idle=2 armcpu-edge=1 platform-sleep=1 并禁用崩溃循环守护进程 com.apple.aonsensed。",
+  "实机验证：同步 UniXNU-fuxi 的 QcomIris（9e49611c）、VideoToolboxProbe.cpp（为 AppleVideoToolboxParavirtualizationDriver 挂载 NativeSandboxGrantProcess = * 并导出 native_vt_connect_granted）与 fuxi-vt-kobj-grant.patch；Safari 网页视频连续出帧 451/452 帧零丢帧（avc1 HW decoder, dropped=0, cfq empty=0），WebKit.GPU 沙盒拒绝清零。"]
 completion = ["核对新镜像的启动号和日志字段。"]
 limits = ["本仓库整理后尚未重新构建或实测。"]
 next_action = ["核对新镜像的启动号和日志字段。"]
@@ -456,6 +464,11 @@ next_action = ["核对新镜像的启动号和日志字段。"]
 kind = "source"
 reference = "package/BootLog.c"
 result = "保留持久日志和诊断源码。"
+
+[[area.evidence]]
+kind = "source"
+reference = "package/VideoToolboxProbe.cpp"
+result = "实机验证 AppleVideoToolboxParavirtualizationDriver 挂载 NativeSandboxGrantProcess=*，Safari 网页 H.264 硬解连续出帧零丢帧且 WebKit.GPU 沙盒拒绝为 0。"
 
 [[area]]
 id = "cellular"
