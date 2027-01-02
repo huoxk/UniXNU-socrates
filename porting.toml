@@ -355,9 +355,19 @@ result = "E16G 历史实机已确认播放与录音。整理后的标准打包�
 
 [[area]]
 id = "power"
-status = "planned"
+status = "implemented"
 components = []
-paths = ["board.toml", "package/ShengBattery.cpp", "package/ShengSleep.cpp"]
+paths = [
+  "board.toml",
+  "package/ShengBattery.cpp",
+  "package/ShengSleep.cpp",
+  "package/FuxiAdc5Therm.h",
+  "package/ThermalProbe.h",
+  "package/ThermalProbe.cpp",
+  "package/ThermalLevel.h",
+  "package/ThermalLevel.cpp",
+  "package/ThermalPolicy.h",
+]
 inputs = ["Redmi K60 Pro（socrates）板级配置。"]
 configuration = ["board.toml"]
 procedure = ["按仓库 README 整理板级输入。"]
@@ -368,7 +378,8 @@ findings = ["E16KY 沿用熄屏时的 10 Hz 磁力计配置和非唤醒投递策
   "保留已有板级配置，电源适配结果待重新归档。",
   "E16OD/E16OE 实机验证：ShengBattery.cpp 将默认 USB SDP 输入限流提升至 1500 mA（支持 Mac Type-C 6 W 边连边充），并在 socrates 上回退至 ADSP 真实电池温度与 JEITA 保护（解除 sheng ADC5 虚拟温度误锁 300 mA，MiPPS 墙充实测 35 W+ 正常激活）。",
   "自动亮度开启时，手动拖动后至少保持 30 秒，随后需环境光持续越过阈值。熄屏时停止面板调光，唤醒后优先恢复稳定亮度。",
-  "实机验证：ShengSleep.cpp 启用 iOS 27 S3 深度休眠（platform-sleep=1，副核 PSCI CPU_OFF，CPU0 PSCI 0x40000004）并接入 AdspProbe IPCC 唤醒过滤，实测 entries=18 total_ms=439925 last_ms=74737 fail=0 sp=0。"]
+  "实机验证：ShengSleep.cpp 启用 iOS 27 S3 深度休眠（platform-sleep=1，副核 PSCI CPU_OFF，CPU0 PSCI 0x40000004）并接入 AdspProbe IPCC 唤醒过滤，实测 entries=18 total_ms=439925 last_ms=74737 fail=0 sp=0。",
+  "实机验证：移植 UniXNU-fuxi 的 PMK8550 ADC5 10 通道板载热敏读取（socrates DTS pmk8550@0/vadc@9000 与 fuxi 通道完全一致：0x044、0x144..0x149、0x747、0x749、0x74d）与 xo-therm 78/80 C 迟滞温控策略，并将 BATT_CHG_CTRL_LIM 从 OSThermalPressureLevel 解耦；实测 probe_code=0、adc5_ready=1、xo_therm=38.01 C、skin_mc=37.25 C、gpu_tsens=58.50 C、mem_tsens=59.70 C、pressure=0。"]
 completion = ["分别记录按键、电量和休眠实测。"]
 limits = ["本仓库整理后尚未重新构建或实测。"]
 next_action = ["分别记录按键、电量和休眠实测。"]
@@ -377,6 +388,11 @@ next_action = ["分别记录按键、电量和休眠实测。"]
 kind = "source"
 reference = "board.toml"
 result = "保留已有板级配置，电源适配结果待重新归档。"
+
+[[area.evidence]]
+kind = "source"
+reference = "package/ThermalProbe.cpp"
+result = "实机验证 PMK8550 ADC5 Gen3 探测成功（probe_code=0，adc5_ready=1），持续发布 xo_therm、skin_mc 及 xo-therm 78/80 C 迟滞温控等级。"
 
 [[area]]
 id = "packaging"
